@@ -47,7 +47,7 @@ export LLM_MODEL="your-model-name"
 
 | 篇目 | 主题 | 对应实验 | 实践产出 |
 | --- | --- | --- | --- |
-| [00]({{< relref "/posts/enterprise-agent-00-map" >}}) | 画出 Agent 工程的能力地图 | 跑通全量实验 | 六周学习计划和能力映射 |
+| [00]({{< relref "/posts/enterprise-agent-00-map" >}}) | 画出 Agent 工程的能力地图 | 跑通全量实验 | 能力地图和实践产出 |
 | [01A]({{< relref "/posts/enterprise-agent-01a-agent-foundations" >}}) | Agent 基础、ReAct、Plan-and-Execute 与状态机 | 对照案例分类 | 能判断何时不用自由规划 |
 | [01]({{< relref "/posts/enterprise-agent-01-agent-loop" >}}) | Agent 执行循环与运行时 | `lab01` | 一条可追踪的工具调用链 |
 | [02]({{< relref "/posts/enterprise-agent-02-tools-protocol" >}}) | 工具协议、重试与幂等 | `lab02` | 确认丢失时不重复建单的写工具 |
@@ -66,18 +66,9 @@ export LLM_MODEL="your-model-name"
 | [13]({{< relref "/posts/enterprise-agent-13-foundations" >}}) | 计算机基础与 Agent 场景 | `lab13` | 15 道基础问题的回答骨架 |
 | [14]({{< relref "/posts/enterprise-agent-14-review-handbook" >}}) | 项目复盘与技术评审的七个练习 | 全量复跑 | 项目稿、系统设计题和评审追问清单 |
 
-## 六周学习节奏
+## 建议阅读顺序
 
-按每周 8 到 10 小时安排。时间紧，可以先走「最短实践路径」：00 → 01A → 01 → 02 → 02A → 03 → 05 → 06 → 07 → 08 → 11 → 12A → 14，共约 14 到 16 小时。
-
-| 周次 | 学习内容 | 必须留下的东西 |
-| --- | --- | --- |
-| 第 1 周 | 00、01A、01、02、02A | 画出一张运行时状态图；跑通前两个实验并改一次参数 |
-| 第 2 周 | 03–04 | 手写崩溃窗口分析；做一份 4k token 的上下文预算表 |
-| 第 3 周 | 05–06 | 带标注的 20 条检索问题；一页知识治理规则 |
-| 第 4 周 | 07–08 | 一份按类别拆分的评测报告；一页 trace 排障记录 |
-| 第 5 周 | 09–12 | 沙箱威胁模型；多租户架构图；多 Agent 可行性结论 |
-| 第 6 周 | 13–14 | 15 道基础题口述；两次限时技术评审演练 |
+第一次阅读可以沿系列目录从 00 顺序展开；如果希望先跑通一套可演示的工程链路，可先读 00、01A、01、02、02A、03、05、06、07、08、11、12A、14，其余文章作为需要时的专题补充。
 
 ## 每篇怎么学
 
