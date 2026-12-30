@@ -48,7 +48,7 @@ export LLM_MODEL="your-model-name"
 | 篇目 | 主题 | 对应实验 | 实践产出 |
 | --- | --- | --- | --- |
 | [00]({{< relref "/posts/enterprise-agent-00-map" >}}) | 画出 Agent 工程的能力地图 | 跑通全量实验 | 能力地图和实践产出 |
-| [01A]({{< relref "/posts/enterprise-agent-01a-agent-foundations" >}}) | Agent 基础、ReAct、Plan-and-Execute 与状态机 | 对照案例分类 | 能判断何时不用自由规划 |
+| [01A]({{< relref "/posts/enterprise-agent-01a-agent-foundations" >}}) | LLM 与 Agent 的区别、ReAct、Plan-and-Execute 与状态机 | 对照案例分类 | 能判断何时不用自由规划 |
 | [01]({{< relref "/posts/enterprise-agent-01-agent-loop" >}}) | Agent 执行循环与运行时 | `lab01` | 一条可追踪的工具调用链 |
 | [02]({{< relref "/posts/enterprise-agent-02-tools-protocol" >}}) | 工具协议、重试与幂等 | `lab02` | 确认丢失时不重复建单的写工具 |
 | [02A]({{< relref "/posts/enterprise-agent-02a-tooling-schema-mcp" >}}) | Pydantic、JSON Schema、按需工具与 MCP | `lab02` | 设计工具目录、校验链和 MCP 边界 |
