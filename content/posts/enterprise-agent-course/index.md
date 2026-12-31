@@ -19,9 +19,9 @@ series_order: 99
 
 贯穿全篇的是一个具体项目：**星桥科技内部服务台 Agent**。员工可以问差旅报销、VPN 故障、工单进度，也可以让 Agent 创建工单、执行计算和运行受限 Python。项目保留了企业场景里最容易出错的几件事：两个租户、保密文档、同一主题的新旧政策、过期指南、外部同步的可疑内容和有副作用的写操作。
 
-## 跟着写，而不是下载
+## 从新建文件开始
 
-每一篇都从新建文件开始，把代码一行行写出来。你只需要 Python 3.11+，不需要 API Key，也不需要第三方包。写完后想对照完整实现或跑一遍全量回归，可以先下载 [参考实现](/downloads/enterprise-agent-labs.zip)，解压后执行：
+每篇文章都会带你新建一个文件、写一段能跑的代码，然后运行、再改坏。你只需要 Python 3.11+，不需要 API Key，也不需要第三方包。写完后想对照完整实现或跑一遍全量回归，可以先下载 [参考实现](/downloads/enterprise-agent-labs.zip)，解压后执行：
 
 ```bash
 unzip enterprise-agent-labs.zip -d enterprise-agent-labs
