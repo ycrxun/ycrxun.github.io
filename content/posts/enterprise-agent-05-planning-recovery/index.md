@@ -20,55 +20,251 @@ aliases:
 
 > 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：Schema、按需工具与 MCP]({{< relref "/posts/enterprise-agent-04-tooling-schema-mcp" >}}) · [下一篇：上下文与记忆]({{< relref "/posts/enterprise-agent-06-context-memory" >}})
 
-工具校验、重试和幂等都稳了以后，任务一长，新问题就冒出来：做到第几步了，哪些动作已经产生副作用，下一步依赖什么，用户改了需求后哪些计划作废，进程重启后从哪里继续。规划能力和恢复能力需要一起设计，因为真正难的地方在于让计划在故障后仍然可信。
+上一篇把工具层做扎实了。但到目前为止，运行时一重启，进行到一半的任务就没了。短任务里无所谓，任务一长，问题就变成：做到第几步了，哪些动作已经产生副作用，进程重启后从哪里继续。
 
-`lab03` 模拟了一个很具体的崩溃：模型已经决定创建工单，运行时也保存了待执行计划，但进程在真正调用工具前退出。恢复后，新的运行时先从 checkpoint 取出待执行调用，执行成功后才让模型继续；整个过程中工单只创建一次，新模型在工具执行前一次都没有被调用。
+这一篇给运行时加上 checkpoint。先做一个很具体的崩溃：模型已经决定创建工单，运行时也保存了待执行计划，但进程在真正调用工具前退出。恢复后，新进程要先做完那个已保存的调用，而不是重新问模型。
 
-## 规划不是越长越聪明
+## 重写 runtime.py：状态可以存，也能恢复
 
-常见形态有三种。最轻的是隐式规划，模型每一轮根据上下文决定下一步，ReAct 风格适合信息逐步出现的排查。固定工作流把步骤写成代码或图，例如先做权限检查，再取数，再生成报告，每一步都可测试，LLM 只填局部参数。中间形态是 plan-and-execute 或 DAG：先生成结构化任务清单，再按依赖执行，遇到新证据再改计划。
+把上一篇的 `agentlab/runtime.py` 整个替换成下面的版本。变化有三个：`RunState` 多了 `run_id`、`principal` 和 `pending_calls`；新增 `CheckpointStore` 负责原子写文件；`AgentRuntime.run` 支持从已有状态恢复。
 
-企业服务台里的差旅问题几乎是固定流程：查政策、找适用条件、需要时计算、给出引用。用 Agent 循环做教学可以，但生产实现完全可以用工作流包住模型，把关键控制流写死。越是高风险、步骤清楚、合规要求强的流程，越不该把全部路径交给模型自由发挥。
+```python
+import json
+import os
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
-真正需要动态规划的是开放问题，比如“分析这个发布失败的原因”，下一步取决于前一步的证据。计划粒度以一个可验证结果为单位：“确认灰度批次错误率”是一次工具调用，“定位原因”不是，它无法直接执行和验收。
+from .models import Principal, ToolCall
+from .tools import ToolRegistry
 
-## 什么时候允许重规划
 
-新证据推翻假设时可以重规划。比如检索到“上海一线城市住宿 650 元”，原先准备按 700 元计算的步骤就需要替换；工具明确返回参数无效，可以调整参数；原本要用的系统不可用，可以换只读查询或升级人工。
+class SimulatedCrash(RuntimeError):
+    """注入的进程崩溃，用来演示断点恢复。"""
 
-不允许悄悄重规划的情形同样重要。用户只问“报销多少”，Agent 不能自作主张真的去订酒店或创建工单；审批规则没满足，不能把“等待批准”改成“先执行”；预算已用尽，不能自行提高预算；新证据和原任务无关，不能扩成另一个任务。每次重规划都要保留旧计划、变更原因和影响到的已执行步骤，长任务尤其如此。
 
-实现时可以给出约束：最多重规划两次，每次必须引用触发它的工具结果或用户输入；改变副作用范围时重新请求确认；连续两次得到同样失败就停止，不把“再想一遍”当重试策略。
+@dataclass
+class RunLimits:
+    max_model_calls: int = 8
+    max_tool_calls: int = 8
 
-## 恢复状态里必须有什么
 
-项目里的 `RunState` 记录了 run ID、主体、目标和 system prompt、消息列表、状态、待执行工具、最终回答、模型与工具调用数、token、成本、工具结果和更新时间。checkpoint 用临时文件写入后原子替换，避免进程在写 JSON 时退出留下半个文件。
+@dataclass
+class RunState:
+    run_id: str
+    principal: dict
+    goal: str
+    system_prompt: str
+    messages: list = field(default_factory=list)
+    status: str = "running"
+    stop_reason: str | None = None
+    pending_calls: list = field(default_factory=list)
+    final: str | None = None
+    model_calls: int = 0
+    tool_calls: int = 0
 
-最关键的是 `pending_calls`。模型返回工具调用后，运行时先把 assistant 消息和待执行调用写进 checkpoint，再执行工具。这样进程在工具前退出，恢复时知道“模型已经发过这个调用，只差执行”。否则恢复只能重新问模型，模型可能生成不同参数甚至不同工具，原计划和实际状态对不上。
+    def to_dict(self):
+        return asdict(self)
 
-每次工具完成，运行时把结果写回消息、记录到 `tool_results`、从待执行列表移除，再 checkpoint。一个模型 turn 里返回多个工具调用时，待执行列表逐项缩短，恢复能接着做剩下的，不必把已成功的调用再做一遍。
+    @classmethod
+    def from_dict(cls, raw):
+        return cls(**raw)
+
+
+class CheckpointStore:
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def save(self, state):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.write_text(json.dumps(state.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def load(self):
+        return RunState.from_dict(json.loads(self.path.read_text(encoding="utf-8")))
+
+
+class AgentRuntime:
+    def __init__(self, tools, limits=None, checkpoint_path=None, fault_injector=None):
+        self.tools = tools
+        self.limits = limits or RunLimits()
+        self.checkpoint = CheckpointStore(checkpoint_path) if checkpoint_path else None
+        self.fault_injector = fault_injector
+
+    def _save(self, state):
+        if self.checkpoint:
+            self.checkpoint.save(state)
+
+    def _fault(self, event, state):
+        if self.fault_injector:
+            self.fault_injector(event, state)
+
+    def run(self, goal, model, principal, system_prompt, state=None):
+        if state is None:
+            state = RunState(
+                run_id=uuid.uuid4().hex[:16],
+                principal=asdict(principal),
+                goal=goal,
+                system_prompt=system_prompt,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": goal},
+                ],
+            )
+            self._save(state)
+        else:
+            p = state.principal
+            principal = Principal(
+                tenant_id=p["tenant_id"], user_id=p["user_id"], scopes=tuple(p.get("scopes", [])),
+            )
+
+        # 恢复：先把上次保存的待执行调用做完
+        while state.pending_calls and state.status == "running":
+            call = state.pending_calls.pop(0)
+            result = self.tools.execute(ToolCall(**call), principal)
+            state.tool_calls += 1
+            state.messages.append({
+                "role": "tool", "tool_call_id": call["id"],
+                "content": json.dumps(
+                    {"ok": result.ok, "content": result.content, "error": result.error},
+                    ensure_ascii=False,
+                ),
+            })
+            self._save(state)
+
+        while state.status == "running":
+            if state.model_calls >= self.limits.max_model_calls:
+                state.status = "limit_exhausted"
+                state.stop_reason = "max_model_calls"
+                self._save(state)
+                break
+
+            turn = model.decide(state.messages, self.tools.schemas())
+            state.model_calls += 1
+            message = {"role": "assistant", "content": turn.text}
+            if turn.tool_calls:
+                message["tool_calls"] = [
+                    {"id": c.id, "name": c.name, "arguments": c.arguments}
+                    for c in turn.tool_calls
+                ]
+            state.messages.append(message)
+
+            if not turn.tool_calls:
+                state.status = "completed"
+                state.stop_reason = "final_answer"
+                state.final = turn.text
+                self._save(state)
+                break
+
+            state.pending_calls = [
+                {"id": c.id, "name": c.name, "arguments": c.arguments}
+                for c in turn.tool_calls
+            ]
+            self._save(state)               # 关键：先存计划，再执行工具
+            self._fault("before_tool", state)
+
+            while state.pending_calls:
+                call = state.pending_calls.pop(0)
+                if state.tool_calls >= self.limits.max_tool_calls:
+                    state.status = "limit_exhausted"
+                    state.stop_reason = "max_tool_calls"
+                    self._save(state)
+                    break
+                state.tool_calls += 1
+                result = self.tools.execute(ToolCall(**call), principal)
+                state.messages.append({
+                    "role": "tool", "tool_call_id": call["id"],
+                    "content": json.dumps(
+                        {"ok": result.ok, "content": result.content, "error": result.error},
+                        ensure_ascii=False,
+                    ),
+                })
+                self._save(state)
+
+        return state
+```
+
+关键只有一行注释里那件事：模型返回工具调用后，先把 assistant 消息和 `pending_calls` 写进 checkpoint，再执行工具。这样进程在工具前退出，恢复时知道“模型已经发过这个调用，只差执行”，不用重新问模型。
+
+## 跑一次崩溃和恢复
+
+`main.py` 里接上 `ticket.create`，第一轮让模型决定建单，然后在工具执行前崩溃：
+
+```python
+from agentlab.models import ModelTurn, Principal, ScriptedModel, ToolCall
+from agentlab.runtime import AgentRuntime, CheckpointStore, SimulatedCrash
+from agentlab.tools import ToolRegistry, ToolSpec
+from agentlab.tickets import TicketService
+
+tickets = TicketService()
+registry = ToolRegistry()
+registry.register(ToolSpec(
+    name="ticket.create",
+    description="创建工单，必须带稳定幂等键",
+    input_schema={
+        "type": "object",
+        "required": ["title", "body", "priority", "idempotency_key"],
+        "additionalProperties": False,
+        "properties": {
+            "title": {"type": "string", "minLength": 2},
+            "body": {"type": "string", "minLength": 2},
+            "priority": {"type": "string", "enum": ["P1", "P2", "P3", "P4"]},
+            "idempotency_key": {"type": "string", "minLength": 4},
+        },
+    },
+    required_scopes=("ticket.write",),
+    side_effect=True,
+    handler=lambda args, p: tickets.create(
+        p.tenant_id, args["title"], args["body"], args["priority"], args["idempotency_key"],
+    ),
+))
+
+principal = Principal(tenant_id="acme", user_id="u1", scopes=("ticket.write",))
+goal = "帮我建一个 VPN 跟进工单"
+system = "你是服务台 Agent。"
+args = {"title": "VPN 连不上", "body": "TUN-17", "priority": "P2", "idempotency_key": "crash-demo"}
+
+crasher = ScriptedModel([ModelTurn(tool_calls=[ToolCall(id="c1", name="ticket.create", arguments=args)])])
+
+def crash_once(event, state):
+    if event == "before_tool":
+        raise SimulatedCrash("进程在工具执行前退出")
+
+rt = AgentRuntime(registry, checkpoint_path=".runs/run.json", fault_injector=crash_once)
+try:
+    rt.run(goal, crasher, principal, system)
+except SimulatedCrash as exc:
+    print("第一次崩溃:", exc)
+
+stored = CheckpointStore(".runs/run.json").load()
+print("崩溃时待执行:", len(stored.pending_calls), "| 工单数:", tickets.count("acme"))
+
+resume_model = ScriptedModel([ModelTurn(text="已为你创建跟进工单。")])
+rt2 = AgentRuntime(registry, checkpoint_path=".runs/run.json")
+state = rt2.run(goal, resume_model, principal, system, state=stored)
+print("恢复后:", state.status, "| 工单数:", tickets.count("acme"), "| 模型调用:", state.model_calls)
+```
+
+输出会是：第一次崩溃；崩溃时待执行 1、工单数 0；恢复后 `completed`、工单数 1、模型调用 2。这 2 次里有一次是崩溃前决定建单的那次，恢复过程只新增了一次模型调用，用来生成最终回答；那个建单决定是崩溃前就做好的，恢复时直接执行，没有重新问模型。
 
 ## 三个崩溃窗口
 
-第一个窗口是模型返回后、checkpoint 写入前。此时没有保存调用计划，进程退出后只能从上一个 checkpoint 重新请求模型。因为还没有副作用，通常可接受，代价可能是多一次模型费用或不同的计划。
+第一个窗口是模型返回后、checkpoint 写入前。此时没保存调用计划，进程退出后只能从上一个 checkpoint 重新请求模型。因为还没有副作用，通常可接受，代价可能是多一次模型费用或不同的计划。
 
-第二个窗口是 checkpoint 后、工具执行前，也就是 `lab03` 的位置。恢复直接执行待调用，安全，不重复问模型。实验输出很干净：崩溃时待执行 1，恢复前写入 0，恢复后写入 1，状态 `completed`，恢复后的模型只调用 1 次。
+第二个窗口是 checkpoint 后、工具执行前，就是上面演示的位置。恢复直接执行待调用，安全，不重复问模型。
 
-第三个窗口最危险：工具已经提交，结果还没写回 checkpoint。恢复会再次看到待执行调用，所以工具必须幂等。第 3 篇的确认丢失实验正好覆盖这一类重复，注册表重试和服务端幂等键共同保证只写一次。断点恢复和幂等不是二选一，前者保存进度，后者兜住模糊失败。
+第三个窗口最危险：工具已经提交，结果还没写回 checkpoint。恢复会再次看到待执行调用，所以工具必须幂等。第 3 篇的确认丢失实验正好覆盖这一类重复：服务端幂等键保证只写一次。断点恢复和幂等不是二选一，前者保存进度，后者兜住模糊失败。
 
-如果工具是外部服务且没有幂等能力，恢复时不能盲目再调。可以先按业务查询是否存在结果，或把状态标成 `needs_reconciliation` 交给补偿任务。不要为了让状态机看起来自动，就在无法确认副作用时声称成功或失败。
+## 重规划要有边界
 
-## 长任务还需要计划账本
+新证据推翻假设时可以重规划，但也要写清不允许的事：用户只问“报销多少”，不能自作主张去订酒店；审批没满足，不能把“等待批准”改成“先执行”；预算用尽，不能自行提高预算。每次重规划都要保留旧计划、变更原因和影响到的已执行步骤。生产实现通常限制最多重规划几次，并要求每次都有新的工具结果或用户输入支撑，连续两次得到同样失败就停，不把“再想一遍”当策略。
 
-几十轮的任务只靠对话历史很容易丢目标。更稳的做法是把长期状态拆出来：计划账本记录每个节点的状态、输入引用、输出产物和验收结果；大块文件、日志、检索证据放对象存储，消息里保留路径、哈希或摘要；进度只由编排器更新，子任务不能随手改全局计划。
+## 亲手改坏它
 
-本项目的 checkpoint 是简化版，全量 JSON 每步保存。生产上要加版本号、迁移策略、保留期限和恢复时的兼容检查。状态文件可能含用户文本和工具结果，要加密、脱敏，并限制访问权限。恢复不是读取一个 JSON 就结束，还要校验它属于同一主体、同一工具版本，计划引用的资源仍然存在。
+把崩溃点从 `before_tool` 移到工具提交之后：在 `tickets.inject_ack_loss_after_commit` 之后让 handler 抛错，或者干脆把 `fault_injector` 改成在 `after_tool` 才触发。这时工单已经创建、结果也写回 checkpoint，恢复时 `pending_calls` 已空，运行时直接让模型继续生成最终回答，不会再次执行工具。再把故障放到“工具已提交、结果还没写回”之间，就需要幂等键兜底，否则第二次恢复会新增一张工单。
 
-## 亲手做一个更难的故障
-
-把 `lab03` 的注入事件从 `after_checkpoint` 改到 `after_tool`。这时工具已经创建工单并写回 checkpoint，再抛 `SimulatedCrash`。恢复时 `pending_calls` 已空，运行时会继续调用模型生成最终回答，不会再次执行工具。若把故障点放到工具 handler 提交后、运行时写回前，则需要用 `inject_ack_loss_after_commit` 加上幂等，防止第二次调用新增工单。
-
-可以再问自己一个问题：恢复时如果工具 schema 已经升级，原来的参数不合法怎么办？一种稳妥策略是把状态标为待迁移或失败，保留原调用和错误，不自动丢弃副作用。升级前做兼容性测试，比事后猜更可靠。
+还可以问自己一个问题：恢复时如果工具 schema 已经升级，原来的参数不合法怎么办？稳妥做法是把状态标为待迁移或失败，保留原调用和错误，不自动丢弃副作用。升级前做兼容性测试，比事后猜更可靠。
 
 ## 设计评审会追问
 
@@ -78,7 +274,7 @@ aliases:
 
 **问：进程重启后怎么恢复？**
 
-答：先加载版本化 checkpoint，校验主体、工具版本和资源，再执行已保存的 pending calls，最后继续模型循环。工具前恢复和工具后恢复处理不同，关键副作用要配合幂等或对账，模糊状态不能猜。
+答：先加载 checkpoint，校验主体和工具版本，再执行已保存的 pending calls，最后继续模型循环。工具前恢复和工具后恢复处理不同，关键副作用要配合幂等或对账，模糊状态不能猜。
 
 **问：为什么不在恢复时重新调一次模型？**
 
@@ -88,4 +284,4 @@ aliases:
 
 答：设重规划上限和停止条件，要求每次改计划都有新证据，重复失败进入人工或失败状态。监控重规划次数、连续相同调用和步数分布，异常升高通常说明工具结果不清或提示词目标漂移。
 
-恢复靠 checkpoint，但模型每一轮真正读的是上下文。下一篇讲窗口不够时先删什么，哪些内容必须用结构化状态保存。
+下一篇讲每个模型调用都要面对的资源：上下文窗口。窗口不够时，先删什么，哪些内容必须用结构化状态保存。
