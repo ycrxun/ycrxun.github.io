@@ -18,55 +18,274 @@ aliases:
     - enterprise-agent-05-rag
 ---
 
-上下文里最值钱的往往是企业自己的文档，这一篇讲这些文档怎么变成可信的证据。很多 RAG 演示停在“把文档切块、算 embedding、取 top 5”。到了企业环境，问题马上变多：两份制度哪个生效，PDF 的表格解析错位，标题和正文被切散，员工没有权限的片段不能进上下文，旧政策即使相似度最高也不能用，召回结果还要能追溯到版本和 owner。检索链路要做的是把当前用户在当前时间有权看到的、足够支持结论的证据送给模型，相似度只负责其中一部分判断。
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：上下文与记忆]({{< relref "/posts/enterprise-agent-06-context-memory" >}}) · [下一篇：知识治理]({{< relref "/posts/enterprise-agent-08-governance" >}})
 
-`lab05` 的企业语料只有 9 份文档、23 个片段、2 个租户，却已经能看出解析、切分、双路召回和融合各自在做什么。先跑实验，再拆每一步的取舍。
+上一篇说上下文里最值钱的往往是企业自己的文档。这一篇就把这些文档变成能进上下文的证据。很多 RAG 演示停在“把文档切块、算 embedding、取 top 5”，到了企业环境，切分、关键词召回和向量召回各有各的坑。先写一个能跑的检索链路，再拆每一步的取舍。
 
-## 入库前先保住结构
+## 写 ingest.py：文档和切块
 
-项目里的 `ingest.py` 支持 Markdown、HTML 和纯文本。Markdown 按标题层级记录 `标题 / 二级标题 / 三级标题`，HTML 也维护类似的标题栈，TXT 作为单节处理。解析后的 `Document` 带 `doc_id`、租户、来源路径、owner、ACL、生效时间、更新时间、版本、状态、主题、权威级、过期提醒日期、校验和和可信标记。
+新建 `agentlab/ingest.py`。这里只保留结构化文档和按句切块，不碰 PDF、HTML 这类复杂解析。
 
-这些元数据不是附属品。没有 ACL，检索会把薪资带宽返回给普通员工；没有生效时间，2025 版差旅标准可能压过 2026 版；没有 owner，出现冲突时没人能确认；没有校验和，重复同步时不知道文档有没有变化。文档正文决定“能不能答”，元数据决定“该不该答、能不能信、出了事找谁”。
+```python
+import re
+from dataclasses import dataclass, field
 
-真实企业语料比这里复杂。PDF 有双栏、页眉页脚、跨页表格；扫描件要 OCR；Confluence 页面有模板块和评论区；版本库有草稿和正式稿；表格里的合并单元格可能在纯文本化后失去含义。生产解析通常按类型分路：原生文本直接抽取，复杂表格转 Markdown 或 HTML 保留行列，扫描件 OCR 后加质量分，低质量页面不进入主索引或打上人工复核标记。解析器输出要允许人工抽查，原始文件保留在对象存储，解析结果和片段能回溯到页码、区块或字符范围。
+from .models import estimate_tokens
 
-## 切分单位要服务检索和引用
 
-示例采用结构切分：先按标题分节，再在节内按句子聚合，默认约 120 token，重叠 24 token。`split_text` 遇到超长单句会退化为定长切片。片段 ID 形如 `acme-travel-2026#001`，既能回到文档，也能定位到片段。
+@dataclass
+class Document:
+    doc_id: str
+    tenant_id: str
+    title: str
+    text: str
+    heading: str = ""
+    acl_groups: tuple = ("all-staff",)
+    effective_at: str = "1970-01-01"
+    stale_after: str | None = None
+    trusted: bool = True
 
-片段太大，一个向量混进多个主题，检索粒度粗，引用也难指到具体规则；太小，条件、例子和例外被切断，“超标需部门负责人书面审批”可能与“上海 650 元”分在不同片段，模型只取到一半。标题感知切分让每个片段都带着所属章节，搜索文本由文档标题、标题路径和正文组成，既改善召回，也给引用提供上下文。
 
-企业系统常用父子块：小块用于召回，保证命中具体规则；命中后取父块或相邻块送给模型，补齐条件和例外。也可以把表格一行作为一个检索单元，保留表头。为了看清机制没有做复杂父子索引，但片段里保留了 `heading`，读者可以据此扩展。
+@dataclass
+class Chunk:
+    chunk_id: str
+    doc_id: str
+    tenant_id: str
+    title: str
+    heading: str
+    text: str
+    doc: Document = field(repr=False)
 
-切分参数没有通用最优值。长制度文档适合 200 到 400 中文字符并带父块，FAQ 可以一问一答成块，代码按函数或类切，工单按问题描述和解决记录切。最终看带标注问题集的 recall@k、答案正确性和上下文 token，而不是只看片段看起来是否整齐。
+    @property
+    def searchable_text(self):
+        return f"{self.title}\n{self.heading}\n{self.text}"
 
-## 关键词召回和向量召回各有盲区
 
-`BM25Index` 是项目里的稀疏检索器。它按词项频率、逆文档频率和文档长度归一化打分，查询里的错误码、型号、专有名词和数字通常很有效。比如 `TUN-17`、`checkout_error_rate`、`pay-2026-11-10-1400` 这类词，精确匹配比模糊语义更可靠。
+def split_text(text, *, max_tokens=120, overlap_tokens=24):
+    units = [part.strip() for part in re.split(r"(?<=[。！？!?；;])|\n", text) if part.strip()]
+    chunks, current, current_tokens = [], [], 0
+    for unit in units:
+        unit_tokens = estimate_tokens(unit)
+        if current and current_tokens + unit_tokens > max_tokens:
+            chunks.append(" ".join(current))
+            kept, kept_tokens = [], 0
+            for prev in reversed(current):
+                if kept_tokens + estimate_tokens(prev) > overlap_tokens:
+                    break
+                kept.insert(0, prev)
+                kept_tokens += estimate_tokens(prev)
+            current, current_tokens = kept, kept_tokens
+        current.append(unit)
+        current_tokens += unit_tokens
+    if current:
+        chunks.append(" ".join(current))
+    return chunks or [""]
 
-BM25 的弱点是同义表达。用户说“远程办公连不上”，文档写“远程接入 VPN 故障排查”，词面重合可能不够。稠密向量模型把文本编码到向量空间，语义相近的句子距离更近，适合口语提问和书面制度的匹配。真实 embedding 也需要处理中文分词效果、领域词、长文本截断、模型版本和索引重建。
 
-本项目用 `HashingEmbedder` 做本地、确定性的向量替身，按 token 哈希到 512 维并归一化。它能演示余弦相似度、向量候选和融合流程，没有真正的同义词理解。实现里还加了一个保护：哈希碰撞可能让无关片段有小的正相似度，本地替身只接受与查询至少共享一个 token 的向量候选。接真实 embedding 时应移除这个限制，因为真实模型的跨词语义正是价值所在。
+def chunk_document(document, *, max_tokens=120, overlap_tokens=24):
+    chunks = []
+    for index, piece in enumerate(split_text(document.text, max_tokens=max_tokens, overlap_tokens=overlap_tokens)):
+        if not piece.strip():
+            continue
+        chunks.append(Chunk(
+            chunk_id=f"{document.doc_id}#{index:03d}",
+            doc_id=document.doc_id,
+            tenant_id=document.tenant_id,
+            title=document.title,
+            heading=document.heading,
+            text=piece,
+            doc=document,
+        ))
+    return chunks
+```
 
-混合检索用倒数排名融合 RRF 合并两路结果，每个候选得分是各路 `1 / (60 + rank)` 之和。RRF 只看排名，不要求 BM25 分数和余弦分数同尺度，简单稳当。项目又在融合分上加少量查询词覆盖率，并对过期文档轻微降权；这些权重属于实验配置，生产要由评测集调，不要凭感觉一路加规则。
+切块大小没有通用最优值。太大，一个向量混进多个主题，引用也难指到具体规则；太小，“超标需部门负责人书面审批”可能与“上海 650 元”分在不同片段，模型只取到一半。这里默认 120 token、重叠 24 token，后面的实验可以自己改。
 
-## 重排解决“召回进来了但顺序不对”
+## 写 retrieval.py：两路召回加融合
 
-实验室目前把覆盖率重排放在融合分里。生产 RAG 通常先用 BM25 和向量各召回几十条，再用 cross-encoder 或小型 LLM 对“查询—片段”成对打分，取前 3 到 8 条进上下文。召回阶段追求别漏，重排阶段追求把最相关、最完整的证据排前面；两阶段预算不同，召回可以便宜而宽，重排可以贵但只处理少量候选。
+新建 `agentlab/retrieval.py`。关键词路用 BM25，语义路用确定性的哈希向量替身，最后用 RRF 把排名融合。
 
-重排也要控制延迟。一次模型调用增加几十到几百毫秒，候选数、缓存、超时和降级策略都要算进 p95。不能因为重排提升了两个点，就让原本 800 毫秒的问答变成 4 秒。常见降级是重排超时就按融合分返回，并记录降级比例。
+```python
+import hashlib
+import math
+import re
+from collections import Counter
 
-## 用实验看排序，而不是只看有没有结果
+from .ingest import chunk_document
 
-运行 `python3 labs/run_lab.py lab05`。语料统计是 9 份文档、23 个片段、2 个租户。查询“上海出差三晚住宿和餐补”时，第一名是 `acme-travel-2026#001`，BM25 6.94、向量 0.146、融合 0.0328、覆盖率 0.20；第二、第三名仍来自同一份 2026 文档，旧 2025 版没有出现在命中里。查询“VPN TUN-17 怎么处理”的第一名是 `acme-vpn-2026#002`，覆盖率 0.43。过期入职指引仍能被找到，但 `stale=true`，并附“只能作为待确认线索”的提示。
 
-这里可以观察两个细节。第一，同一份文档的多个片段可能一起进候选，送给模型前要按 token 和边际收益裁剪，不能因为 top_k=5 就全塞。第二，带“三晚加餐补”的问题需要检索加计算，知识库只给 650 和 120 的标准，最终 2310 来自 `calc.expression`。把算术交给模型心算也能做对，但可验证性差，参数一变就容易错。
+_TERM_RE = re.compile(r"[\u3400-\u9fff]+|[A-Za-z0-9_]+")
 
-## 建一个自己的小评测
 
-现有语料适合演示，不足以调参。至少再加 20 条问题，分成四类：精确术语、口语同义、需要跨片段综合、根本无答案。每条标注应命中的文档或片段、是否应拒答、是否存在过期或冲突。然后比较纯 BM25、仅向量、混合检索、混合加重排四组配置，记录 recall@k、MRR、上下文 token、p95 和最终任务成功率。
+def tokenize(text):
+    tokens = []
+    for term in _TERM_RE.findall(text.lower()):
+        if re.fullmatch(r"[\u3400-\u9fff]+", term):
+            if len(term) == 1:
+                tokens.append(term)
+            else:
+                tokens.extend(term[index:index + 2] for index in range(len(term) - 1))
+                if len(term) <= 4:
+                    tokens.append(term)
+        else:
+            tokens.append(term)
+    return tokens
 
-拿“远程办公连不上 VPN”做同义测试。当前哈希替身很可能召回弱，这恰好暴露本地实现的边界；换真实 embedding 后可能命中 `acme-vpn-2026`。不要把本地替身上的失败解释成“向量检索没用”，也不要因为一个查询命中就断言新模型更好。模型选择要在同一任务集上比较，最好多次运行真实回答链路，因为生成有随机性。
+
+class BM25Index:
+    def __init__(self, k1=1.5, b=0.75):
+        self.k1, self.b = k1, b
+        self._docs, self._lengths, self._df = {}, {}, Counter()
+        self._avg = 1.0
+
+    def build(self, chunks):
+        self._docs.clear(); self._lengths.clear(); self._df.clear()
+        for chunk in chunks:
+            counts = Counter(tokenize(chunk.searchable_text))
+            self._docs[chunk.chunk_id] = counts
+            self._lengths[chunk.chunk_id] = sum(counts.values())
+            self._df.update(counts.keys())
+        if self._lengths:
+            self._avg = sum(self._lengths.values()) / len(self._lengths)
+
+    def scores(self, query, allowed_ids=None):
+        total = len(self._docs)
+        out = {}
+        for chunk_id, freq in self._docs.items():
+            if allowed_ids is not None and chunk_id not in allowed_ids:
+                continue
+            length = self._lengths[chunk_id] or 1
+            score = 0.0
+            for term in tokenize(query):
+                f = freq.get(term, 0)
+                if not f:
+                    continue
+                df = self._df.get(term, 0)
+                idf = math.log(1 + (total - df + 0.5) / (df + 0.5))
+                score += idf * f * (self.k1 + 1) / (f + self.k1 * (1 - self.b + self.b * length / self._avg))
+            if score > 0:
+                out[chunk_id] = score
+        return out
+
+
+class HashingEmbedder:
+    """确定性的本地向量替身，不是语义模型。"""
+
+    def __init__(self, dimensions=512):
+        self.dimensions = dimensions
+
+    def embed(self, text):
+        vector = [0.0] * self.dimensions
+        for token in tokenize(text):
+            digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
+            number = int.from_bytes(digest, "big")
+            bucket = number % self.dimensions
+            sign = 1.0 if (number >> 8) & 1 else -1.0
+            vector[bucket] += sign
+        norm = math.sqrt(sum(value * value for value in vector))
+        if norm:
+            vector = [value / norm for value in vector]
+        return vector
+
+    @staticmethod
+    def cosine(left, right):
+        return sum(a * b for a, b in zip(left, right))
+
+
+class KnowledgeBase:
+    def __init__(self, documents, embedder=None):
+        self.documents = {doc.doc_id: doc for doc in documents}
+        self.embedder = embedder or HashingEmbedder()
+        self._bm25 = BM25Index()
+        self._rebuild()
+
+    def _rebuild(self):
+        self.chunks = []
+        for doc in self.documents.values():
+            self.chunks.extend(chunk_document(doc))
+        self._bm25.build(self.chunks)
+        self._vectors = {c.chunk_id: self.embedder.embed(c.searchable_text) for c in self.chunks}
+
+    def search(self, query, *, tenant_id="acme", top_k=3):
+        allowed = [c for c in self.chunks if c.tenant_id == tenant_id]
+        allowed_ids = {c.chunk_id for c in allowed}
+        lexical = self._bm25.scores(query, allowed_ids)
+        qvec = self.embedder.embed(query)
+        vectors = {c.chunk_id: self.embedder.cosine(qvec, self._vectors[c.chunk_id]) for c in allowed}
+
+        lex_rank = sorted(lexical.items(), key=lambda item: (-item[1], item[0]))
+        qterms = set(tokenize(query))
+        chunk_terms = {c.chunk_id: set(tokenize(c.searchable_text)) for c in allowed}
+        vec_rank = sorted(
+            ((cid, score) for cid, score in vectors.items() if score >= 0.08 and qterms.intersection(chunk_terms[cid])),
+            key=lambda item: (-item[1], item[0]),
+        )
+
+        rrf = {}
+        for rank, (cid, _) in enumerate(lex_rank[:30], start=1):
+            rrf[cid] = rrf.get(cid, 0) + 1 / (60 + rank)
+        for rank, (cid, _) in enumerate(vec_rank[:30], start=1):
+            rrf[cid] = rrf.get(cid, 0) + 1 / (60 + rank)
+
+        by_id = {c.chunk_id: c for c in allowed}
+        scored = []
+        for cid, fused in rrf.items():
+            chunk = by_id[cid]
+            coverage = len(qterms.intersection(chunk_terms[cid])) / max(1, len(qterms))
+            if coverage < 0.14:
+                continue
+            scored.append((fused + 0.04 * coverage, chunk, lexical.get(cid, 0.0), vectors.get(cid, 0.0), fused, coverage))
+        scored.sort(key=lambda item: (-item[0], item[1].chunk_id))
+        return [
+            {
+                "chunk_id": chunk.chunk_id, "doc_id": chunk.doc_id, "title": chunk.title,
+                "text": chunk.text, "score": round(score, 6),
+                "lexical": round(lex, 4), "vector": round(vec, 4),
+                "rrf": round(fused, 6), "coverage": round(cov, 4),
+            }
+            for score, chunk, lex, vec, fused, cov in scored[:top_k]
+        ]
+```
+
+`HashingEmbedder` 没有同义词理解，它只是演示余弦相似度和融合流程。哈希碰撞可能让无关片段有小正相似度，所以向量候选只接受与查询至少共享一个 token 的片段；接真实 embedding 时应移除这个限制，因为真实模型的跨词语义正是价值所在。
+
+## 跑一次检索
+
+`main.py` 里放三份小文档，查两个问题：
+
+```python
+from agentlab.ingest import Document
+from agentlab.retrieval import KnowledgeBase
+
+docs = [
+    Document(doc_id="travel-2026", tenant_id="acme", title="差旅报销标准（2026）",
+             heading="住宿与餐补", text="上海属于一线城市，住宿标准 650 元一晚，餐补 120 元一天。"),
+    Document(doc_id="travel-2025", tenant_id="acme", title="差旅报销标准（2025）",
+             heading="住宿与餐补", text="上海住宿标准 700 元一晚，餐补 100 元一天。"),
+    Document(doc_id="vpn-2026", tenant_id="acme", title="VPN 故障排查（2026）",
+             heading="TUN-17", text="TUN-17 表示网关分支不可达，请先检查客户端版本并重启。"),
+]
+
+kb = KnowledgeBase(docs)
+for query in ["上海出差三晚住宿和餐补", "VPN TUN-17 怎么处理"]:
+    print("Q:", query)
+    for hit in kb.search(query, top_k=3):
+        print("  ", hit["chunk_id"], hit["title"], hit["text"])
+```
+
+第一个问题会命中 `travel-2026` 和 `travel-2025`，第二个命中 `vpn-2026`。这里能看出两个细节：同一主题的 2025 和 2026 两份制度会一起进候选，该留哪个是下一篇治理要解决的；带“三晚加餐补”的问题需要检索加计算，知识库只给 650 和 120 的标准，最终 2310 来自 `calc.expression`，把算术交给模型心算也能做对，但可验证性差。
+
+## 关键词和向量各有盲区
+
+BM25 对错误码、型号、专有名词和数字很稳，比如 `TUN-17`、`checkout_error_rate` 精确匹配比模糊语义可靠。它的弱点是同义表达：用户说“远程办公连不上”，文档写“远程接入 VPN 故障排查”，词面重合可能不够。
+
+向量模型把文本编码到向量空间，语义相近的句子距离更近，适合口语提问和书面制度的匹配。但真实 embedding 也要处理中文分词效果、领域词、长文本截断、模型版本和索引重建。本系列的哈希替身没有这些能力，所以拿“远程办公连不上 VPN”去查，本地替身很可能召回弱——这暴露的是本地实现的边界，不是“向量检索没用”。
+
+混合检索用 RRF 合并两路排名，每个候选得分是各路 `1 / (60 + rank)` 之和。RRF 只看排名，不要求 BM25 分数和余弦分数同尺度，简单稳当。融合分上又加了少量查询词覆盖率，这些权重属于实验配置，生产要由评测集调，不要凭感觉一路加规则。
+
+## 亲手改坏它
+
+把 `split_text` 的 `max_tokens` 调到 20，再建一次 `KnowledgeBase`：同一份差旅制度会被切得很碎，“住宿标准 650 元”和“餐补 120 元”可能落在不同片段，模型只取到一半。再把向量路的阈值 `0.08` 调到 0，观察哈希碰撞带来的无关候选如何混进排名。最后把 `top_k` 从 3 改成 1，看看“上海出差三晚住宿和餐补”只剩一条时，答案还够不够支撑计算。
 
 ## 设计评审会追问
 
@@ -80,14 +299,10 @@ BM25 的弱点是同义表达。用户说“远程办公连不上”，文档写
 
 **问：向量数据库怎么选？**
 
-答：先看过滤需求和规模。需要强 ACL、时间、租户过滤时，要确认向量索引对带过滤搜索的支持和召回损失；小规模可以直接用 Postgres + pgvector 做元数据和向量统一管理，大规模或复杂检索用专用搜索引擎/向量库。索引类型如 HNSW、IVF 影响构建成本、内存、召回和延迟，要用真实数据压测。
+答：先看过滤需求和规模。需要强 ACL、时间、租户过滤时，要确认向量索引对带过滤搜索的支持和召回损失；小规模可以直接用 Postgres + pgvector 做元数据和向量统一管理，大规模或复杂检索用专用搜索引擎或向量库。索引类型如 HNSW、IVF 影响构建成本、内存、召回和延迟，要用真实数据压测。
 
 **问：如何评估检索而不是评估最终回答？**
 
 答：人工标注查询对应的相关文档或片段，算 recall@k、precision@k、MRR/NDCG，同时看无答案查询的误召回和过滤后的可召回率。最终回答成功率是端到端指标，检索命中后模型仍可能用错证据，两者要分开看。
 
-检索只能管“像不像”，下一篇处理它管不了的东西：权限、时效、版本和冲突。哪怕相似度第一，不该看的、过期的和被替代的文档也不能直接进答案。
-
----
-
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：上下文与记忆]({{< relref "/posts/enterprise-agent-06-context-memory" >}}) · [下一篇：知识治理]({{< relref "/posts/enterprise-agent-08-governance" >}})
+下一篇处理搜索分数管不了的东西：权限、时效、版本和冲突。哪怕相似度第一，不该看的、过期的和被替代的文档也不能直接进答案。
