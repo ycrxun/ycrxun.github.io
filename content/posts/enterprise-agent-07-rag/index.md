@@ -18,8 +18,6 @@ aliases:
     - enterprise-agent-05-rag
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：上下文与记忆]({{< relref "/posts/enterprise-agent-06-context-memory" >}}) · [下一篇：知识治理]({{< relref "/posts/enterprise-agent-08-governance" >}})
-
 上下文里最值钱的往往是企业自己的文档，这一篇讲这些文档怎么变成可信的证据。很多 RAG 演示停在“把文档切块、算 embedding、取 top 5”。到了企业环境，问题马上变多：两份制度哪个生效，PDF 的表格解析错位，标题和正文被切散，员工没有权限的片段不能进上下文，旧政策即使相似度最高也不能用，召回结果还要能追溯到版本和 owner。检索链路要做的是把当前用户在当前时间有权看到的、足够支持结论的证据送给模型，相似度只负责其中一部分判断。
 
 `lab05` 的企业语料只有 9 份文档、23 个片段、2 个租户，却已经能看出解析、切分、双路召回和融合各自在做什么。先跑实验，再拆每一步的取舍。
@@ -89,3 +87,7 @@ BM25 的弱点是同义表达。用户说“远程办公连不上”，文档写
 答：人工标注查询对应的相关文档或片段，算 recall@k、precision@k、MRR/NDCG，同时看无答案查询的误召回和过滤后的可召回率。最终回答成功率是端到端指标，检索命中后模型仍可能用错证据，两者要分开看。
 
 检索只能管“像不像”，下一篇处理它管不了的东西：权限、时效、版本和冲突。哪怕相似度第一，不该看的、过期的和被替代的文档也不能直接进答案。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：上下文与记忆]({{< relref "/posts/enterprise-agent-06-context-memory" >}}) · [下一篇：知识治理]({{< relref "/posts/enterprise-agent-08-governance" >}})

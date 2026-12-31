@@ -18,8 +18,6 @@ aliases:
     - enterprise-agent-07-evaluation
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：知识治理]({{< relref "/posts/enterprise-agent-08-governance" >}}) · [下一篇：可观测性与成本]({{< relref "/posts/enterprise-agent-10-operability" >}})
-
 到这里，系统已经能查、能答，也能挡住越权和旧文档。但还缺一样东西：怎么证明改完真的变好了。改一句 prompt，几个 demo 看起来更顺了；换一个模型，排行榜高了两个点；检索 top_k 从 3 调到 8，答案似乎更完整。上线后任务完成率却下降，成本还涨了。Agent 迭代最常见的问题，是缺少一套能在发布前说“这次确实更好，或者至少没有变坏”的任务级评测。
 
 `lab07` 用 14 条任务验证评测器和门禁。候选回放策略 14 条全过，15 次工具调用全部成功，7 个有相关文档的任务 recall@k 为 1.0；故意只回答“已完成”的策略任务成功率为 0，门禁拒绝。这个结果证明的是夹具和断言有效，不是某个模型强。把真实模型接进来后，报告里的数字才有模型含义。
@@ -91,3 +89,7 @@ aliases:
 **问：LLM judge 可靠吗？**
 
 答：适合开放文本的辅助评分，但要给出清晰 rubric，对齐人工标注，定期校准，避免和被评模型同源偏差。事实、数字、权限和写操作等可结构化检查的部分优先用确定性断言。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：知识治理]({{< relref "/posts/enterprise-agent-08-governance" >}}) · [下一篇：可观测性与成本]({{< relref "/posts/enterprise-agent-10-operability" >}})

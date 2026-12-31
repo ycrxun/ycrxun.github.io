@@ -18,8 +18,6 @@ aliases:
     - enterprise-agent-09-sandbox-security
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：可观测性与成本]({{< relref "/posts/enterprise-agent-10-operability" >}}) · [下一篇：企业交付与多租户]({{< relref "/posts/enterprise-agent-12-enterprise-delivery" >}})
-
 前面所有工具都是预先写死的，这一篇让模型自己生成代码，风险完全不一样。代码执行工具的能力和风险来自同一件事：模型生成的代码会在某个环境里真正运行。一个计算脚本可能只需要 `print(sum(range(10)))`，同一入口如果接受任意代码，就可能读环境变量、扫描内网、写文件、占满内存、fork 进程，或者把用户数据发到外部地址。提示词要求“只做计算”不是隔离，真正要定义的是代码能看到什么、能改什么、能用多少资源、出错后怎么清理。
 
 `lab09` 的本地沙箱是一个可阅读的教学实现。正常计算输出 55；读取 `/etc/passwd` 返回 `PolicyViolation`，禁止访问 `open`；动态导入 `__import__('os')` 被拒；死循环在 0.25 秒超时后终止，耗时约 253 毫秒，进程被强制结束。它展示了静态检查、受限 builtins、子进程、资源限制和超时的组合，但不能直接当成生产级恶意代码沙箱。
@@ -77,3 +75,7 @@ aliases:
 **问：编码 Agent 怎么保证代码改动质量？**
 
 答：隔离工作区生成补丁，版本化 diff，再跑测试、lint、类型检查和必要的人工审查；测试失败信息结构化反馈，限制修改范围和步数；合并和部署不交给模型自动决定，设分支保护、审批和回滚。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：可观测性与成本]({{< relref "/posts/enterprise-agent-10-operability" >}}) · [下一篇：企业交付与多租户]({{< relref "/posts/enterprise-agent-12-enterprise-delivery" >}})

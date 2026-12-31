@@ -17,8 +17,6 @@ aliases:
     - enterprise-agent-01-agent-loop
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：LLM 与 Agent 的区别]({{< relref "/posts/enterprise-agent-01-agent-foundations" >}}) · [下一篇：工具协议、重试与幂等]({{< relref "/posts/enterprise-agent-03-tools-protocol" >}})
-
 上一篇把 Agent、工作流和状态机分开了，这一篇落到最具体的一条链路上：用户问一句差旅报销，模型、工具和运行时之间到底发生了什么。用户问：“我下周去上海出差三晚，按新标准住宿和餐补一共能报多少？”模型可能直接给出一个看起来合理的数字，也可能先查知识库、再调用计算器，然后带着引用回答。前者有时猜对，后者才可验证。Agent 运行时的工作，是让第二种过程稳定发生，并在模型、工具或进程出错时知道停在哪里。
 
 这一篇把这条链路写成代码。接着上一篇的项目，先写工具层，再写循环。
@@ -258,3 +256,7 @@ NEW ──> MODEL_CALL ──> COMPLETED
 答：工具成功率是调用成功数除以总调用数，反映接口可靠性；任务完成率是满足最终答案、引用、工具和权限约束的任务数除以总任务数，反映端到端效果。工具全成功但模型没用上证据，任务仍然失败。
 
 下一篇把工具层补完整：参数校验、权限、重试和幂等。重点是一个看起来成功的重试，为什么可能给用户创建两张工单。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：LLM 与 Agent 的区别]({{< relref "/posts/enterprise-agent-01-agent-foundations" >}}) · [下一篇：工具协议、重试与幂等]({{< relref "/posts/enterprise-agent-03-tools-protocol" >}})

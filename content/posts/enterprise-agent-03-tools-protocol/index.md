@@ -18,8 +18,6 @@ aliases:
     - enterprise-agent-02-tools-protocol
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：执行循环]({{< relref "/posts/enterprise-agent-02-agent-loop" >}}) · [下一篇：Schema、按需工具与 MCP]({{< relref "/posts/enterprise-agent-04-tooling-schema-mcp" >}})
-
 上一篇的循环里，两个工具是“假”的：`kb.search` 和 `calc.expression` 直接返回结果，没有校验、权限、重试和幂等。这一篇把它们补成真的，从最容易出事故的场景开始：请求超时了，但服务端其实已经写成功。
 
 用户对 Agent 说“帮我建个 P2 跟进工单”，模型调用 `ticket.create`，下游数据库提交后响应在网络上丢了。运行时看到超时，让模型重试，第二次又提交一遍。日志里两次调用都失败或成功，工单表里却多了两条记录。要避免这个结果，需要两层配合：工具层的重试策略，和服务端的幂等约束。
@@ -393,3 +391,7 @@ print("工单数:", tickets.count("acme"))
 答：入参在 trace 里按字段脱敏，工具返回给模型前最小化，验证码、密钥、令牌不进入模型和日志。审计需要时只留摘要或受控引用。这个脱敏函数会在第 10 篇写出来。
 
 下一篇处理工具变多之后的问题：模型生成的 JSON 怎么可靠校验，几十个工具要不要每轮全塞进上下文，不同团队的工具怎么用统一协议接进来。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：执行循环]({{< relref "/posts/enterprise-agent-02-agent-loop" >}}) · [下一篇：Schema、按需工具与 MCP]({{< relref "/posts/enterprise-agent-04-tooling-schema-mcp" >}})

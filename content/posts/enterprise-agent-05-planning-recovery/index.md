@@ -18,8 +18,6 @@ aliases:
     - enterprise-agent-03-planning-recovery
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：Schema、按需工具与 MCP]({{< relref "/posts/enterprise-agent-04-tooling-schema-mcp" >}}) · [下一篇：上下文与记忆]({{< relref "/posts/enterprise-agent-06-context-memory" >}})
-
 上一篇把工具层做扎实了。但到目前为止，运行时一重启，进行到一半的任务就没了。短任务里无所谓，任务一长，问题就变成：做到第几步了，哪些动作已经产生副作用，进程重启后从哪里继续。
 
 这一篇给运行时加上 checkpoint。先做一个很具体的崩溃：模型已经决定创建工单，运行时也保存了待执行计划，但进程在真正调用工具前退出。恢复后，新进程要先做完那个已保存的调用，而不是重新问模型。
@@ -285,3 +283,7 @@ print("恢复后:", state.status, "| 工单数:", tickets.count("acme"), "| 模�
 答：设重规划上限和停止条件，要求每次改计划都有新证据，重复失败进入人工或失败状态。监控重规划次数、连续相同调用和步数分布，异常升高通常说明工具结果不清或提示词目标漂移。
 
 下一篇讲每个模型调用都要面对的资源：上下文窗口。窗口不够时，先删什么，哪些内容必须用结构化状态保存。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：Schema、按需工具与 MCP]({{< relref "/posts/enterprise-agent-04-tooling-schema-mcp" >}}) · [下一篇：上下文与记忆]({{< relref "/posts/enterprise-agent-06-context-memory" >}})

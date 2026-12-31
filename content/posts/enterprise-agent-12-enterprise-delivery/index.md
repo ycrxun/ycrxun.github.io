@@ -18,8 +18,6 @@ aliases:
     - enterprise-agent-10-enterprise-delivery
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：代码执行安全]({{< relref "/posts/enterprise-agent-11-sandbox-security" >}}) · [下一篇：综合项目]({{< relref "/posts/enterprise-agent-13-capstone" >}})
-
 单机跑通之后，接入第二家公司，很多假设就不成立了。面向企业的 Agent 产品常有一个错觉：演示环境只有一家公司，所有用户共享一份知识库和一套工具，看起来跑得不错；接入第二家企业后，问题变成租户数据不能串、每家有自己的模型和权限、部署在客户内网、升级不能停服、审计要能追到具体文档版本。ToB 项目交付、私有化部署和多租户能力，决定产品能不能进入真实组织。
 
 `lab10` 用两个租户和两种主体验证了四件事：acme 读取 globex 的工单只得到 `TICKET_NOT_FOUND`，globex 自己能读到；同一个幂等键在 acme 和 globex 各创建一张工单；acme 搜索不到 globex 的差旅政策，globex 搜索能返回 USD 900 的标准；普通员工的上下文里看不到财务的薪酬带宽。下面从这些边界讲到部署和发布。
@@ -81,3 +79,7 @@ aliases:
 **问：怎么防止大租户占满资源？**
 
 答：入口限流和并发配额按租户分池，队列有优先级和上限，模型和工具调用设超时与预算，沙箱有资源限制，指标按租户观测；必要时把大客户迁到独立实例，避免噪声邻居。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：代码执行安全]({{< relref "/posts/enterprise-agent-11-sandbox-security" >}}) · [下一篇：综合项目]({{< relref "/posts/enterprise-agent-13-capstone" >}})

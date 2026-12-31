@@ -17,8 +17,6 @@ aliases:
     - enterprise-agent-04-context-memory
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：规划与恢复]({{< relref "/posts/enterprise-agent-05-planning-recovery" >}}) · [下一篇：企业知识库检索]({{< relref "/posts/enterprise-agent-07-rag" >}})
-
 上一篇把长任务的进度存进了 checkpoint，但模型每一轮真正看到的，是打包好的上下文。一个订酒店任务聊到第十轮，用户最早说的“预算不超过 8000 元、不要不可退款、必须用公司协议价”还在不在上下文里？如果每轮都把全部消息塞进去，迟早超窗口；如果只保留最近几条，最早的约束会消失。`lab04` 用 4 条最近消息复现了这个问题：三条长期约束保留率是 0。换成按预算组织的上下文，同样的限制下三条都在，估算 173 token。
 
 这个实验不复杂，却能把上下文工程讲实。窗口是有限预算，记忆是对信息的取舍。判断一条信息该不该留下，可以问三件事：任务下一轮需要什么，丢了会犯什么错，能否从其他位置恢复。
@@ -82,3 +80,7 @@ aliases:
 **问：怎么测上下文压缩有没有损伤？**
 
 答：用带必须保留事实和答案引用的任务集，比较压缩前后的事实保留率、任务成功率、token、延迟和成本。特别加入旧约束、否定条件、数字和日期，它们比一般叙述更容易在摘要里丢。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：规划与恢复]({{< relref "/posts/enterprise-agent-05-planning-recovery" >}}) · [下一篇：企业知识库检索]({{< relref "/posts/enterprise-agent-07-rag" >}})

@@ -18,8 +18,6 @@ aliases:
     - enterprise-agent-12-new-paradigms
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：综合项目]({{< relref "/posts/enterprise-agent-13-capstone" >}}) · [下一篇：并发、取消与限流]({{< relref "/posts/enterprise-agent-15-async-concurrency" >}})
-
 项目已经能跑，接下来最容易踩的坑，是没想清楚就往上叠复杂度。“上下文工程”“多智能体协作”“长程任务”很容易被用来包装普通工程问题。一个任务能不能由一个 Agent 加清晰工具完成，什么时候需要拆成多个角色，拆分后多出来的 token、延迟、交接损失和故障点是否值得，这些都需要判断和实验。
 
 `lab12` 不调用多个真实模型，它用可替换的工作量输入估算并行收益。三个独立子任务串行需要 27 秒、14100 token；三个 worker 并行后关键路径约 12 秒，总耗时加调度为 12.35 秒，token 升到 15500，增加约 9.9%。只给一个 worker 时，多 Agent 反而比单 Agent 慢 0.35 秒；两个有依赖的步骤只能沿 DAG 串行，启动两个 worker 没有并行收益，只增加交接成本。
@@ -91,3 +89,7 @@ Supervisor-worker 最常用：主管拆任务、分配给 worker、收集结果�
 **问：上下文工程具体指什么？**
 
 答：为每轮决策选择和组织必要信息：稳定指令、任务与约束、压缩历史和证据，控制 token 预算、相关性、时效、权限和可引用性；大材料外部存储、按需取用，工具输出结构化摘要。它和目标、状态、权限一起设计，不是简单扩上下文窗口。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：综合项目]({{< relref "/posts/enterprise-agent-13-capstone" >}}) · [下一篇：并发、取消与限流]({{< relref "/posts/enterprise-agent-15-async-concurrency" >}})

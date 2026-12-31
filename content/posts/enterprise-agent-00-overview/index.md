@@ -17,8 +17,6 @@ aliases:
     - enterprise-agent-00-map
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [下一篇：LLM 与 Agent 的区别]({{< relref "/posts/enterprise-agent-01-agent-foundations" >}})
-
 这十七篇文章从头到尾只做一件事：把一个企业内部服务台 Agent 从零搭起来。员工问差旅报销、VPN 故障、工单进度，也可以让 Agent 创建工单、执行计算。项目很小，但每一步都对应真实系统里的一个故障点。
 
 所以读的顺序很重要。每篇文章都从前一篇留下的一个问题开始，解决完又引出下一个问题。你不需要自己琢磨“先读哪篇”，按 01 到 17 的顺序读下去，就能看到这个系统是怎么一点点长出来的。而且不是只读：从第一篇开始，每一步都跟着新建文件、写代码、跑起来、再亲手改坏。读到最后一篇，这套代码是你自己写出来的，文末的下载包只是写完后用来对照的完整实现。
@@ -46,3 +44,7 @@ aliases:
 不追求每篇都做总结，只留四样最实用的：一张运行时状态图，标清 `user → model → tool call → tool result → model → final`，并指出 schema、权限、幂等和预算各在哪一层生效；一份带标注的检索问题集，覆盖精确术语、同义问法、无答案、权限边界、新旧冲突和过期文档；一份按失败类型整理的评测表，只改一个变量（比如 top_k 从 3 到 6）观察召回、p95 和成本怎么变；以及一段 90 秒项目介绍、一张白板架构、一次故障复盘和一份 45 分钟系统设计说明。
 
 下一篇从最基础的地方开始：LLM 和 Agent 到底差在哪。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [下一篇：LLM 与 Agent 的区别]({{< relref "/posts/enterprise-agent-01-agent-foundations" >}})

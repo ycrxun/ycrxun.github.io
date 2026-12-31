@@ -19,8 +19,6 @@ aliases:
     - enterprise-agent-01a-agent-foundations
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：这个系列怎么读]({{< relref "/posts/enterprise-agent-00-overview" >}}) · [下一篇：执行循环]({{< relref "/posts/enterprise-agent-02-agent-loop" >}})
-
 上一篇说过，这个系列从头到尾只做一个东西：企业内部的服务台 Agent，用运行时、知识、评测和安全把零散问题串起来。在写第一行循环之前，先把几个常被混用的词分开：模型调用、工作流、Agent、工具、记忆和上下文。概念一旦混在一起，设计时就容易把所有问题都交给模型“自己想想”，最后得到一个难测、难恢复、成本也不可控的系统。
 
 ## 先把 LLM 和 Agent 分开
@@ -257,3 +255,7 @@ print(model.calls)
 **问：为什么不把所有流程都做成自由 Agent？**
 
 答：固定流程用代码控制更可靠、便宜、可测、可审计。自由规划增加的是处理证据不足和路径不确定的能力，也会增加故障面；只有收益明确且评测覆盖时才值得放开。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：这个系列怎么读]({{< relref "/posts/enterprise-agent-00-overview" >}}) · [下一篇：执行循环]({{< relref "/posts/enterprise-agent-02-agent-loop" >}})

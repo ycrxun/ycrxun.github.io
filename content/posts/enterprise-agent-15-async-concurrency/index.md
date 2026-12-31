@@ -20,8 +20,6 @@ aliases:
     - enterprise-agent-12a-async-concurrency
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：多 Agent 与长任务]({{< relref "/posts/enterprise-agent-14-multi-agent" >}}) · [下一篇：计算机基础]({{< relref "/posts/enterprise-agent-16-foundations" >}})
-
 上一盘算并行收益时，底层的工具调用是串行的。要让这些调用真正并发起来，得回到语言运行时。Agent 一轮里可能同时查询告警、日志和变更记录。三个只读工具各耗时 300 毫秒，串行要 900 毫秒，并发只需约 300 毫秒。并发也带来新问题：同时打太多请求会触发限流；一个分支失败后其他分支是否继续；超时如何真正停止下游；取消时已经发出的写请求会不会丢结果。`asyncio` 能解决一部分，边界仍要自己设计。
 
 `lab14` 用四个小实验观察这些行为。6 个 40 毫秒的模拟工具在并发上限 3 时全部完成，峰值并发为 3，总耗时约 82 毫秒，接近两批。`TaskGroup` 中一个任务在 20 毫秒失败后，仍在运行的兄弟任务被取消。`asyncio.timeout(0.03)` 等待 1 秒的任务，约 31 毫秒后超时，协程收到取消并执行 `finally`。`gather(..., return_exceptions=True)` 则保留快任务和慢任务的结果，把失败作为异常对象放回结果列表。
@@ -183,3 +181,7 @@ Java 21 起虚拟线程正式可用，同步阻塞风格代码也能以较低线
 **问：工具超时后可以直接重试吗？**
 
 答：读工具通常可以有限重试；写工具要看幂等键和服务端语义。超时或取消只说明调用方不再等待，下游可能已经提交。必须先确认幂等或查询操作状态，重试还要受总超时、退避和并发预算约束。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：多 Agent 与长任务]({{< relref "/posts/enterprise-agent-14-multi-agent" >}}) · [下一篇：计算机基础]({{< relref "/posts/enterprise-agent-16-foundations" >}})

@@ -19,8 +19,6 @@ aliases:
     - enterprise-agent-02a-tooling-schema-mcp
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：工具协议、重试与幂等]({{< relref "/posts/enterprise-agent-03-tools-protocol" >}}) · [下一篇：规划与恢复]({{< relref "/posts/enterprise-agent-05-planning-recovery" >}})
-
 上一篇给工具层加上了校验、权限、重试和幂等，其中 `validate_schema` 只覆盖了最基础的规则。这一篇把它用到边界上，再回答工具变多之后的两件事：模型生成的 JSON 怎么在代码里可靠校验，几十个工具要不要每轮全部塞进上下文。
 
 ## 先把 validate_schema 用到边界上
@@ -134,3 +132,7 @@ Function Calling 定义模型如何表达“我要调用哪个工具、参数是
 答：工具描述和返回值注入、权限过大、写操作不幂等、版本或 schema 悄悄变化、数据出域和审计缺失。需要来源审查、允许列表、最小权限、网络隔离、写操作审批与幂等、版本固定、输出投影和全链路 trace。
 
 下一篇处理更长的任务：执行到一半进程退出，恢复时该从哪一步继续。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：工具协议、重试与幂等]({{< relref "/posts/enterprise-agent-03-tools-protocol" >}}) · [下一篇：规划与恢复]({{< relref "/posts/enterprise-agent-05-planning-recovery" >}})

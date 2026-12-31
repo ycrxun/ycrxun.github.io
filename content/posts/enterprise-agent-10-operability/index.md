@@ -18,8 +18,6 @@ aliases:
     - enterprise-agent-08-operability
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：评测与门禁]({{< relref "/posts/enterprise-agent-09-evaluation" >}}) · [下一篇：代码执行安全]({{< relref "/posts/enterprise-agent-11-sandbox-security" >}})
-
 门禁挡得住发布前的问题，线上半夜出事还得靠 trace。凌晨两点，服务台 Agent 的任务成功率从 94% 掉到 81%。模型供应商状态页一切正常，接口平均延迟只涨了 40 毫秒。真正的原因可能是新同步的索引漏了权限字段，也可能是某个工具切换了返回格式，或者模型在新版本里更爱连调三次检索。只看接口监控找不到这些答案，需要把一次任务里的模型、工具、检索、重试、token 和成本串起来。
 
 `lab08` 给两条路径做了账单和护栏演示：正常调用两次模型、一次计算器，记录 token、成本和 span；昂贵的写入调用在工具执行前被 0.001 美元预算挡住，`status=budget_exhausted`、`side_effects=0`。可观测性和成本控制应该这样落到运行时，而不是月底看账单才发现。
@@ -83,3 +81,7 @@ LLM 应用的成本主要是输入 token、输出 token、重试和失败任务�
 **问：模型服务挂了怎么降级？**
 
 答：按场景定义：查证类不能无依据作答，可返回暂不可用或引导人工；排序类回退融合分；摘要类保留最近消息；写入类依赖幂等和对账。降级路径要演练，并在指标里显式标记。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：评测与门禁]({{< relref "/posts/enterprise-agent-09-evaluation" >}}) · [下一篇：代码执行安全]({{< relref "/posts/enterprise-agent-11-sandbox-security" >}})

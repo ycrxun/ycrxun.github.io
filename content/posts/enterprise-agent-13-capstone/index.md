@@ -17,8 +17,6 @@ aliases:
     - enterprise-agent-11-capstone
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：企业交付与多租户]({{< relref "/posts/enterprise-agent-12-enterprise-delivery" >}}) · [下一篇：多 Agent 与长任务]({{< relref "/posts/enterprise-agent-14-multi-agent" >}})
-
 前面每一篇都只解决一个问题，这一篇把它们装回同一个系统里。单个知识点会做，离一套可复盘的系统还有距离。项目讲述需要一条完整主线：什么业务问题，为什么普通问答不够，系统怎么拆，关键状态在哪里，遇到什么故障，如何用实验证明失效和修复，最后哪些边界还没解决。随文实验已经把这些零件放在同一个服务台场景里，这一篇把它们装成一个可以展示和复盘的作品。
 
 先运行 `python3 labs/run_lab.py lab11`。综合任务同时问上海出差三晚的报销上限和 VPN `TUN-17` 的处理，Agent 进行三次工具调用：两次 `kb.search` 和一次 `calc.expression`。最终回答给出 2310 元、两个文档引用和 VPN 排查步骤，明确说明没有替用户直接创建工单。运行结果为 `completed`、3 次工具调用、4 次模型调用、所有工具成功。
@@ -91,3 +89,7 @@ flowchart LR
 **问：哪些部分用了脚本，项目边界怎么说明？**
 
 答：模型决策用回放脚本，因为目标是验证运行时、工具、治理和评测器；这些机制和实验都是自己实现并测试的。真实模型质量和线上分布没有声称。接模型时工具协议和运行时不用改，只替换适配器并用同一评测集比较，这部分边界我会在项目里明确写出。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：企业交付与多租户]({{< relref "/posts/enterprise-agent-12-enterprise-delivery" >}}) · [下一篇：多 Agent 与长任务]({{< relref "/posts/enterprise-agent-14-multi-agent" >}})

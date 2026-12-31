@@ -18,8 +18,6 @@ aliases:
     - enterprise-agent-13-foundations
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：并发、取消与限流]({{< relref "/posts/enterprise-agent-15-async-concurrency" >}}) · [下一篇：项目复盘与技术评审]({{< relref "/posts/enterprise-agent-17-review-handbook" >}})
-
 前面各篇散落着不少“为什么”，这一篇把它们收拢成可以单独回答的问题。Agent 工程里的计算机基础通常会落在具体系统场景中：为什么检索用堆、为什么重试会放大流量、p95 高是 CPU 还是排队、租户查询索引怎么建、幂等写入靠什么数据库约束。学习时把每个基础概念和项目里的一个具体位置连起来，理解会更稳。
 
 `lab13` 做了两个小实验。令牌桶容量 3、每秒补 2 个，突发四次依次通过、通过、通过、拒绝，0.5 秒后补一个再通过。SQLite 对 5000 条工单按 `tenant_id`、`status` 过滤并按 `created_at` 倒序取 20 条，建索引前的计划是 `SCAN tickets` 加 `USE TEMP B-TREE FOR ORDER BY`，建立 `(tenant_id, status, created_at)` 复合索引后变成 `SEARCH tickets USING INDEX ...`，临时排序消失。下面按基础科目整理常见追问。
@@ -111,3 +109,7 @@ DNS、负载均衡和连接复用会影响尾延迟。一次任务可能调用�
 **14. 怎么定位 p95 高？** 先把 trace 拆成排队、模型、检索、工具和序列化耗时，看哪段尾部长；再看资源利用、重试和下游错误，按版本和租户切片。
 
 **15. 为什么向量索引要带过滤测试？** 近似检索先取候选或按图遍历，过滤后可能召回不足或延迟升高；权限、租户、时间条件下的召回和延迟要单独测，不能只看无过滤基准。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：并发、取消与限流]({{< relref "/posts/enterprise-agent-15-async-concurrency" >}}) · [下一篇：项目复盘与技术评审]({{< relref "/posts/enterprise-agent-17-review-handbook" >}})
