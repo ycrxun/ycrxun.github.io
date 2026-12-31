@@ -173,6 +173,73 @@ Plan-and-Execute 先让规划器产出步骤列表，执行器逐项完成，必
 
 一种合理分法是：1、4 走固定链或单工具状态机；2 适合 Plan-and-Execute，三个独立调查可并行；3、5 走状态机工作流，审批和副作用边界明确；6 可以在只读搜索范围内用 ReAct，但要有最大步数、预算和停止条件。分类没有唯一答案，关键是说出哪些步骤可控、哪里需要新证据、出错后如何停。
 
+## 把项目骨架先搭起来
+
+概念讲完，开始动手。这个系列所有的代码都只依赖 Python 3.11+ 标准库，不装第三方包，也不需要 API Key。
+
+先在任何目录里建项目：
+
+```bash
+mkdir service-desk-agent
+cd service-desk-agent
+mkdir agentlab
+touch agentlab/__init__.py
+```
+
+第一篇先写最小的模型适配层，只定义三个东西：一次工具调用 `ToolCall`、模型的一次输出 `ModelTurn`、以及按脚本回放的 `ScriptedModel`。把下面代码写进 `agentlab/models.py`：
+
+```python
+from dataclasses import dataclass, field
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict = field(default_factory=dict)
+
+
+@dataclass
+class ModelTurn:
+    text: str = ""
+    tool_calls: list = field(default_factory=list)
+    finish_reason: str = "stop"
+
+
+class ScriptedModel:
+    """按预先写好的决策回放，只用来验证运行时，不代表真实模型。"""
+
+    def __init__(self, turns):
+        self.turns = list(turns)
+        self.calls = 0
+
+    def decide(self, messages, tools):
+        self.calls += 1
+        if not self.turns:
+            raise RuntimeError("ScriptedModel 没有更多回合了")
+        return self.turns.pop(0)
+```
+
+`ScriptedModel.decide` 不调任何大模型，只把预先写好的回合一个接一个吐出来。后面每一篇都会拿它验证机制，因为它确定、可重复；真正接模型时，只需要换一个同样有 `decide` 方法的适配器。
+
+在项目根目录建一个 `smoke.py` 验证：
+
+```python
+from agentlab.models import ModelTurn, ToolCall, ScriptedModel
+
+model = ScriptedModel([
+    ModelTurn(tool_calls=[ToolCall(id="c1", name="kb.search", arguments={"query": "差旅标准"})]),
+    ModelTurn(tool_calls=[ToolCall(id="c2", name="calc.expression", arguments={"expression": "650*3+120*3"})]),
+    ModelTurn(text="住宿加餐补一共 2310 元。"),
+])
+
+first = model.decide([], [])
+print(first.tool_calls[0].name)
+print(model.calls)
+```
+
+运行 `python3 smoke.py`，会打印 `kb.search` 和 `1`。到这里，项目里有了第一个可运行的模块。下一篇就在它上面写执行循环。
+
 ## 设计评审会追问
 
 **问：Agent 和 workflow 的区别是什么？**
