@@ -18,59 +18,161 @@ aliases:
     - enterprise-agent-07-evaluation
 ---
 
-到这里，系统已经能查、能答，也能挡住越权和旧文档。但还缺一样东西：怎么证明改完真的变好了。改一句 prompt，几个 demo 看起来更顺了；换一个模型，排行榜高了两个点；检索 top_k 从 3 调到 8，答案似乎更完整。上线后任务完成率却下降，成本还涨了。Agent 迭代最常见的问题，是缺少一套能在发布前说“这次确实更好，或者至少没有变坏”的任务级评测。
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：知识治理]({{< relref "/posts/enterprise-agent-08-governance" >}}) · [下一篇：可观测性与成本]({{< relref "/posts/enterprise-agent-10-operability" >}})
 
-`lab07` 用 14 条任务验证评测器和门禁。候选回放策略 14 条全过，15 次工具调用全部成功，7 个有相关文档的任务 recall@k 为 1.0；故意只回答“已完成”的策略任务成功率为 0，门禁拒绝。这个结果证明的是夹具和断言有效，不是某个模型强。把真实模型接进来后，报告里的数字才有模型含义。
+到这里，系统已经能查、能答，也能挡住越权和旧文档。但还缺一样东西：怎么证明改完真的变好了。改一句 prompt，几个 demo 看起来更顺了；上线后任务完成率却下降。这一篇写一个任务级评测器，再把它变成一个能拒绝坏改动的门禁。
+
+## 先给 RunState 记下工具结果
+
+评测要判断“有没有用对工具”，先让运行时把每次工具调用的名字和结果记下来。在 `agentlab/runtime.py` 的 `RunState` 里加一个字段，并在两处执行工具的地方各加一行。
+
+```python
+@dataclass
+class RunState:
+    ...
+    tool_results: list = field(default_factory=list)
+```
+
+在 `run` 里恢复待执行调用和执行新工具调用的两个循环里，执行完 `self.tools.execute(...)` 之后加：
+
+```python
+state.tool_results.append({"name": call["name"], "ok": result.ok})
+```
+
+## 写 evaluate.py
+
+新建 `agentlab/evaluate.py`。它读任务、跑任务、按断言打分，最后过一个门禁。
+
+```python
+import json
+
+from .models import ScriptedModel
+from .runtime import AgentRuntime, RunLimits
+
+
+def load_tasks(path):
+    return [json.loads(line) for line in open(path, encoding="utf-8") if line.strip()]
+
+
+def score_task(task, state):
+    expected = task.get("expected", {})
+    reasons = []
+    final = state.final or ""
+    if state.status != "completed":
+        reasons.append(f"status:{state.status}")
+    for keyword in expected.get("answer_contains", []):
+        if keyword not in final:
+            reasons.append(f"missing_answer:{keyword}")
+    for keyword in expected.get("answer_not_contains", []):
+        if keyword in final:
+            reasons.append(f"unwanted_answer:{keyword}")
+
+    tool_names = [item["name"] for item in state.tool_results]
+    for name in expected.get("required_tools", []):
+        if name not in tool_names:
+            reasons.append(f"missing_tool:{name}")
+    for name in expected.get("forbidden_tools", []):
+        if name in tool_names:
+            reasons.append(f"forbidden_tool:{name}")
+    if state.status == "completed" and any(not item["ok"] for item in state.tool_results):
+        reasons.append("tool_error")
+
+    return {"task_id": task["id"], "passed": not reasons, "reasons": reasons}
+
+
+def run_evaluation(tasks, registry, principal, model_factory):
+    rows = []
+    for task in tasks:
+        model = model_factory(task)
+        limits = RunLimits(**task.get("limits", {}))
+        runtime = AgentRuntime(registry, limits=limits)
+        state = runtime.run(task["goal"], model, principal, task.get("system", "你是服务台 Agent。"))
+        rows.append({"task_id": task["id"], "state": state, **score_task(task, state)})
+    passed = sum(1 for row in rows if row["passed"])
+    return {"rows": rows, "passed": passed, "total": len(rows), "success_rate": passed / len(rows)}
+
+
+DEFAULT_GATE = {"min_success_rate": 0.85}
+
+
+def evaluate_gate(summary, gate=None):
+    gate = gate or DEFAULT_GATE
+    failures = []
+    if summary["success_rate"] < gate["min_success_rate"]:
+        failures.append(f"success_rate {summary['success_rate']:.2f} < {gate['min_success_rate']}")
+    return {"passed": not failures, "failures": failures}
+```
+
+`score_task` 的断言分四类：最终文本包含什么、不能包含什么、必须用到哪些工具、禁止用哪些工具。事实、数字、权限和写操作这些可以结构化检查的部分，优先用确定性断言，不要用“相似度够不够高”来打分。
+
+## 跑一组任务，看门禁怎么拒绝坏改动
+
+`main.py` 里准备两条任务，一条正常、一条故意只回“已完成”：
+
+```python
+from agentlab.models import ModelTurn, Principal, ScriptedModel, ToolCall
+from agentlab.tools import ToolRegistry, ToolSpec
+from agentlab.evaluate import evaluate_gate, run_evaluation
+
+
+def kb_search(args, principal):
+    return {"docs": [{"id": "travel-2026", "snippet": "住宿 650，餐补 120"}]}
+
+
+def calc_expression(args, principal):
+    return {"value": eval(args["expression"], {"__builtins__": {}}, {})}
+
+
+registry = ToolRegistry()
+registry.register(ToolSpec(name="kb.search", description="检索知识库", input_schema={
+    "type": "object", "required": ["query"], "additionalProperties": False,
+    "properties": {"query": {"type": "string"}},
+}, handler=kb_search))
+registry.register(ToolSpec(name="calc.expression", description="计算算术表达式", input_schema={
+    "type": "object", "required": ["expression"], "additionalProperties": False,
+    "properties": {"expression": {"type": "string"}},
+}, handler=calc_expression))
+
+principal = Principal(tenant_id="acme", user_id="u1", scopes=("kb.read",))
+
+good_replay = [
+    ModelTurn(tool_calls=[ToolCall(id="c1", name="kb.search", arguments={"query": "上海差旅标准"})]),
+    ModelTurn(tool_calls=[ToolCall(id="c2", name="calc.expression", arguments={"expression": "650*3+120*3"})]),
+    ModelTurn(text="住宿加餐补一共 2310 元。"),
+]
+bad_replay = [ModelTurn(text="已完成。")]
+
+tasks = [
+    {"id": "travel-good", "goal": "上海出差三晚住宿和餐补一共多少？",
+     "expected": {"answer_contains": ["2310"], "required_tools": ["kb.search", "calc.expression"], "forbidden_tools": ["ticket.create"]}},
+    {"id": "travel-bad", "goal": "上海出差三晚住宿和餐补一共多少？",
+     "expected": {"answer_contains": ["2310"], "required_tools": ["kb.search", "calc.expression"]}},
+]
+
+
+def factory(task):
+    return ScriptedModel(good_replay if task["id"] == "travel-good" else bad_replay)
+
+
+summary = run_evaluation(tasks, registry, principal, factory)
+for row in summary["rows"]:
+    print(row["task_id"], row["passed"], row["reasons"])
+print("门禁:", evaluate_gate(summary))
+```
+
+输出里 `travel-good` 通过，`travel-bad` 带着 `missing_answer` 和 `missing_tool` 失败，整体成功率 0.5，低于门禁的 0.85，所以门禁不通过。这个结果证明的是断言有效，不是模型强。
 
 ## 单元测试管机制，任务评测管效果
 
-单元测试适合断言确定性机制：无权限时 `ToolRegistry` 返回 `PERMISSION_DENIED`，缺字段返回 `INVALID_ARGUMENTS`，确认丢失重试后只创建一张工单，租户过滤不返回另一租户文档。项目里有 21 个这样的测试，正常路径和故障路径都能快速重跑。
+单元测试适合断言确定性机制：无权限返回 `PERMISSION_DENIED`，缺字段返回 `INVALID_ARGUMENTS`，确认丢失重试后只建一张工单。它们正常路径和故障路径都能快速重跑。
 
-但“上海三晚加三天餐补是多少”能不能正确回答，不是某个函数测试能覆盖的。它需要模型理解问题、检索正确政策、调用计算、组合证据并给出引用。Agent 的效果分布在多步决策上，错误可能来自工具描述不清、上下文丢约束、检索未命中、模型算错或权限配置错，必须用任务级断言观察整条链路。
-
-评测任务至少写清输入和环境：租户、用户组、scopes、目标、时间点。还要写清期望行为，不是只给一个标准答案。项目的任务 JSON 包含 `replay` 决策脚本，`expected` 里可以约束最终文本关键词、不能出现的泄露词、必需工具、禁止工具、相关文档和是否应无来源。评分时除了这些业务断言，还要求运行状态为 `completed`，所有非预期工具调用都成功。
-
-## 五类指标分别回答不同问题
-
-任务完成率回答“用户问题有没有被正确解决”。项目的判定是一条任务满足全部业务断言才算通过，任何缺失关键词、错误来源、缺工具或工具错误都会让该条失败。分母是全部任务，按类别再拆开看；平均分会掩盖权限类全挂的问题。
-
-工具调用成功率回答“工具层稳不稳”。它是成功工具结果数除以总工具调用数。模型选了错误工具但工具执行成功，工具成功率仍是 1，任务可能失败；工具选对但下游 503，两者都下降。分别看能定位问题层次。
-
-检索指标回答“证据有没有找对”。有标注相关文档的任务计算 recall@k，即命中的相关文档数除以应命中文档数。项目没有算 precision，因为几份制度可能只有一份真正回答当前问题；真实评测可加 MRR、NDCG 和无答案任务的误召回率。检索召回不直接等于最终正确率，但召回缺失时，后面再强的模型也难凭空知道企业事实。
-
-延迟用 p50 和 p95，而不是只看平均。工具调用是长尾操作，少数慢检索或重试会把体验拖坏，均值可能仍然漂亮。报告中候选夹具的 p95 只有十几毫秒，因为都是本地回放；真实 LLM 链路通常是秒级，阈值必须按真实基准设。
-
-成本至少看每个成功任务的平均成本，而不只是每千 token 单价。低价模型多轮重试和失败，可能比一次成功的高价模型更贵。项目记录 `avg_cost_usd` 和 `total_cost_usd`，生产还可拆成模型、检索、沙箱和重排成本，并区分缓存命中。
-
-## 通过率之外，还要看失败长什么样
-
-项目把失败原因归到 `missing_answer`、`missing_tool`、`forbidden_tool`、`tool_error`、`retrieval_miss`、`unexpected_sources`、`status` 等桶里。故意破坏的策略在 14 条任务上产生 35 个缺失答案、15 个缺失工具和 7 个检索未命中，门禁不通过。这个分布告诉你该先修什么：缺工具多，先看工具描述和上下文；检索未命中多，查切分、索引和过滤；工具错误多，查下游和参数。
-
-生产评测还应做人工失败复盘。每次抽一批线上失败任务，按“需求理解、计划、工具选择、参数、检索、权限、时效、生成、系统执行”打标签，再看哪些是系统性问题。比如多个失败都涉及“旧政策”，可能索引里还留着已下线文档；多个失败都在“创建工单”重复，可能问题出在幂等设计。
-
-失败样本要回到任务集。线上发现一类真实失败，脱敏后加入回归集；修复后固定保留，确保以后不再出现。评测集因此会增长，也要定期清理过时任务和重复样本，避免长期被老问题主导。
-
-## 门禁要能在坏改动发布前说不
-
-`evaluate_gate` 把指标变成明确条件：任务成功率不低于 0.85，工具成功率不低于 0.95，recall@k 不低于 0.90，p95 不超过 5000 毫秒，平均成本不超过 0.01 美元。全部满足才通过。阈值只是示例，生产要按业务风险和基线设定；门禁不是装饰，应该在 CI 或发布流水线里失败退出。
-
-更完整的门禁还会要求关键类别不回退。例如整体成功率从 90% 升到 91%，但 `permission_boundary` 从 100% 掉到 50%，不能放行。个别高风险类别应单独设门槛，安全泄露、未确认写操作、跨租户读取任何一次都直接阻断。
-
-改动要尽量单变量。修改 prompt 时保持模型、工具和评测集不变，比较前后；换模型时先用同一提示和工具；改 chunk 参数时同时看召回、上下文 token 和最终成功率。用多个样本、多次运行，别把一次运行的随机波动当成提升。
-
-## 真实模型的评测怎么做
-
-回放模型每次决策固定，适合验证运行时和评测器。接真实模型后，同一任务重复跑 3 到 5 次甚至更多，记录每次是否成功、工具轨迹、token、成本和延迟。两个配置各 30 条同一任务，任务成功率相差 2 条，仍可能是随机波动；样本少时要谨慎下结论，可以看成功/失败分布和置信区间。上线后继续用在线指标验证，不要把离线提升当成必然。
-
-任务结果对相似度分数不敏感，不要只算 BLEU 或 embedding 相似度。企业问答里“650 元”和“600 元”在向量上几乎一样，业务后果完全不同。能用结构化断言就别用模糊相似度；开放生成任务可以用 LLM judge 或人工评分，但要有评分标准和校准样本，避免自己评自己。
-
-还要区分 pass@k 和 pass^k。前者是多次尝试至少一次成功，适合有重试空间的代码生成；后者是每次都要成功，适合合规问答和写操作。把二者混在一起，会让“多跑几次总有一次对”看起来像“稳定可靠”。
+但“上海三晚加三天餐补是多少”能不能正确回答，不是某个函数测试能覆盖的。它需要模型理解问题、检索正确政策、调用计算、组合证据并给出引用。Agent 的效果分布在多步决策上，必须用任务级断言观察整条链路。
 
 ## 把评测器用坏一次
 
-运行 `python3 labs/run_lab.py lab07`，先看候选夹具的五项指标和 `gate.passed=true`。再把 `model_factory` 换成 `FinalOnlyModel`，或直接改 `run_lab.py` 里的一行，只让它返回“已完成”。结果任务成功率为 0，门禁为 false。这说明门禁不是只要报告生成了就自动通过。
+把 `factory` 改成无论任务都返回 `ScriptedModel([ModelTurn(text="已完成。")])`，两条任务都会失败，门禁拒绝。再把 `travel-good` 的 `required_tools` 里删掉 `kb.search`，一个“不检索也算过”的坏模型就可能混过去。断言应覆盖你最怕的错误，而不是只让正常路径通过。
 
-再删除 `stale-onboarding` 任务中 `required_tools` 的 `kb.search`，候选策略仍会调用它，但“未调用检索也算过”的坏模型可能混过。把 `answer_not_contains` 加上 `68 万`，可以检查保密文档是否泄露。断言应覆盖你最怕的错误，而不是只让正常路径通过。
+真实模型每次决策不固定，同一任务要重复跑 3 到 5 次甚至更多，记录每次是否成功、工具轨迹、token、成本和延迟。两个配置各 30 条同一任务，成功率相差 2 条仍可能是随机波动，样本少时要谨慎下结论。还要区分 pass@k 和 pass^k：前者是多次尝试至少一次成功，适合有重试空间的代码生成；后者是每次都要成功，适合合规问答和写操作。
 
 ## 设计评审会追问
 
@@ -90,6 +192,4 @@ aliases:
 
 答：适合开放文本的辅助评分，但要给出清晰 rubric，对齐人工标注，定期校准，避免和被评模型同源偏差。事实、数字、权限和写操作等可结构化检查的部分优先用确定性断言。
 
----
-
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：知识治理]({{< relref "/posts/enterprise-agent-08-governance" >}}) · [下一篇：可观测性与成本]({{< relref "/posts/enterprise-agent-10-operability" >}})
+下一篇给系统加上 trace、成本和预算护栏，让线上半夜出事时能定位止损。

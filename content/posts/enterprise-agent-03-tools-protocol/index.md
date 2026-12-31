@@ -202,7 +202,7 @@ class ToolRegistry:
         return ToolResult(ok=False, error=error.to_dict(), meta={"attempts": attempts})
 ```
 
-执行顺序是固定的：先查工具是否存在，再查 schema，再查 scope，最后才进 handler。校验发生在业务逻辑之前，参数错了下游根本不会被碰到。
+执行顺序是固定的：先查工具是否存在，再查 schema，再查 scope，最后才进 handler。校验发生在业务逻辑之前，参数错了下游根本不会被碰到。注意 handler 的返回值变了：上一篇里 handler 直接返回 `ToolResult`，现在它只返回业务内容（dict 或值），由 `execute` 负责包成 `ToolResult`；handler 抛 `ToolError` 时，`execute` 再按错误码和可重试标记处理。
 
 ## 再写一个带幂等的工单服务
 

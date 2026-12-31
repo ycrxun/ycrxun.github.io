@@ -18,57 +18,181 @@ aliases:
     - enterprise-agent-08-operability
 ---
 
-门禁挡得住发布前的问题，线上半夜出事还得靠 trace。凌晨两点，服务台 Agent 的任务成功率从 94% 掉到 81%。模型供应商状态页一切正常，接口平均延迟只涨了 40 毫秒。真正的原因可能是新同步的索引漏了权限字段，也可能是某个工具切换了返回格式，或者模型在新版本里更爱连调三次检索。只看接口监控找不到这些答案，需要把一次任务里的模型、工具、检索、重试、token 和成本串起来。
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：评测与门禁]({{< relref "/posts/enterprise-agent-09-evaluation" >}}) · [下一篇：代码执行安全]({{< relref "/posts/enterprise-agent-11-sandbox-security" >}})
 
-`lab08` 给两条路径做了账单和护栏演示：正常调用两次模型、一次计算器，记录 token、成本和 span；昂贵的写入调用在工具执行前被 0.001 美元预算挡住，`status=budget_exhausted`、`side_effects=0`。可观测性和成本控制应该这样落到运行时，而不是月底看账单才发现。
+门禁挡得住发布前的问题，线上半夜出事还得靠 trace。凌晨两点，服务台 Agent 的任务成功率从 94% 掉到 81%，接口平均延迟只涨了 40 毫秒。只看接口监控找不到答案，需要把一次任务里的模型、工具、token 和成本串起来。这一篇写三样东西：脱敏、trace 和成本模型。
 
-## trace 要能还原一次任务，指标要能发现整体变化
+## 写 telemetry.py
 
-日志回答某个时刻发生了什么，指标回答系统整体怎样，trace 把一次请求里的因果链串起来。项目的 `Tracer` 为每个 span 记录 `trace_id`、`span_id`、`parent_id`、名称、开始时间、耗时、状态和属性。一次任务有顶层 `agent.run`，里面是 `model.call` 和 `tool.*`。`lab08` 写出的 `labs/.runs/lab08-trace.jsonl` 可以直接逐行查看。
+新建 `agentlab/telemetry.py`：
 
-线上 trace 至少带租户、用户或会话的脱敏标识、模型名和版本、提示词模板版本、工具版本、索引版本、重试次数、输入输出 token、预估成本、错误码和最终停止原因。工具 span 要记录参数摘要和是否命中幂等缓存；写操作带业务操作 ID，方便和下游对账。凭证、密码、验证码和完整个人数据不能进 span，`redact` 用递归方式把 `api_key`、`password`、`authorization`、`cookie` 等字段替换掉，同时保留 `input_tokens` 这类名字里含 token 但不是密钥的指标。
+```python
+import json
+import time
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
 
-trace 要能跨异步边界传播。工具调用可能发到队列、worker 或远程 MCP 服务，子 span 应继承父 trace 上下文，否则队列里只能看到孤立任务。采样也要分级：正常任务按比例采样，错误、超预算、重试和写操作全量采样，既能控存储成本，又不丢关键故障。
 
-指标层面至少拆四组。体验看端到端 p50/p95、首 token 或首响应时间、流式中断率；效果看任务成功、拒答正确、引用完整、人工接管；可靠性看模型错误、工具成功率、重试率、超时、预算终止、循环重复率；资源看每个任务和每个成功任务的 token、模型费用、检索费用、沙箱时长、缓存命中率。按租户、场景、模型版本、工具版本和索引版本打标签，才能知道退化影响了谁。
+_SECRET_WORDS = ("authorization", "api_key", "apikey", "password", "secret", "token", "cookie")
 
-看平均值会漏掉两类问题：长尾延迟和多步循环。p95 突然升高可能来自某个工具重试，或者重排服务变慢；任务步数分布右移，往往意味着模型在重复调用或无法收敛。可以给连续相同工具调用、超过常规步数、重试集中触发告警，不要等到任务超时才发现循环空转。
 
-## 一次退化排查应该怎么走
+def redact(value):
+    if isinstance(value, dict):
+        cleaned = {}
+        for key, item in value.items():
+            lowered = str(key).lower()
+            if any(word in lowered for word in _SECRET_WORDS) and lowered not in {"input_tokens", "output_tokens"}:
+                cleaned[key] = "[REDACTED]"
+            else:
+                cleaned[key] = redact(item)
+        return cleaned
+    if isinstance(value, list):
+        return [redact(item) for item in value]
+    return value
 
-先确认范围。是所有租户所有场景，还是某个租户、某个知识域、某个模型版本？如果任务成功率下降而工具成功率仍高，问题可能在模型选择、上下文或检索结果；如果工具错误率同时升高，先查对应下游版本、权限和超时。
 
-再找最近的变更。索引重建、文档状态更新、模型升级、工具 schema 修改、提示词发布、限流策略都可能影响效果。用 trace 对比一个成功样本和一个失败样本：模型看没看到正确片段，检索返回了哪些 `doc_id`，版本和 `stale` 标记是否正确，工具参数是否变化，最终回答有没有引用。`lab07` 的失败分类可以直接转成线上看板，按版本切片比较。
+@dataclass
+class Span:
+    trace_id: str
+    span_id: str
+    parent_id: str | None
+    name: str
+    start_ms: float
+    duration_ms: float = 0.0
+    status: str = "ok"
+    attributes: dict = field(default_factory=dict)
 
-最后验证因果。若怀疑新索引漏了 ACL，就离线重放相关任务并检查过滤结果；若怀疑新模型不调工具，就统计工具调用率和停止原因。回滚、灰度或补齐索引后再看同一指标是否恢复。没有验证就改 prompt，容易把一个故障叠上另一个故障。
+    def to_dict(self):
+        return {
+            "trace_id": self.trace_id, "span_id": self.span_id, "parent_id": self.parent_id,
+            "name": self.name, "start_ms": self.start_ms,
+            "duration_ms": round(self.duration_ms, 3),
+            "status": self.status, "attributes": redact(self.attributes),
+        }
+
+
+class Tracer:
+    def __init__(self, trace_id=None):
+        self.trace_id = trace_id or uuid.uuid4().hex[:16]
+        self.spans = []
+        self._stack = []
+
+    @contextmanager
+    def span(self, name, **attributes):
+        span = Span(
+            trace_id=self.trace_id,
+            span_id=uuid.uuid4().hex[:12],
+            parent_id=self._stack[-1] if self._stack else None,
+            name=name,
+            start_ms=time.time() * 1000,
+            attributes=dict(attributes),
+        )
+        started = time.perf_counter()
+        self._stack.append(span.span_id)
+        try:
+            yield span
+        except BaseException as exc:
+            span.status = "error"
+            span.attributes["error_type"] = type(exc).__name__
+            span.attributes["error"] = str(exc)
+            raise
+        finally:
+            self._stack.pop()
+            span.duration_ms = (time.perf_counter() - started) * 1000
+            self.spans.append(span)
+
+    def write_jsonl(self, path):
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("w", encoding="utf-8") as handle:
+            for span in self.spans:
+                handle.write(json.dumps(span.to_dict(), ensure_ascii=False) + "\n")
+
+
+@dataclass(frozen=True)
+class ModelPrice:
+    input_per_million: float
+    output_per_million: float
+
+
+class CostModel:
+    DEFAULT_PRICES = {
+        "replay-model": ModelPrice(0.50, 2.00),
+        "small": ModelPrice(0.20, 0.80),
+        "medium": ModelPrice(1.00, 4.00),
+        "frontier": ModelPrice(5.00, 20.00),
+    }
+
+    def __init__(self, prices=None):
+        self.prices = {**self.DEFAULT_PRICES, **(prices or {})}
+
+    def price(self, model_id):
+        if model_id in self.prices:
+            return self.prices[model_id]
+        if model_id.startswith("small"):
+            return self.prices["small"]
+        if model_id.startswith("frontier"):
+            return self.prices["frontier"]
+        return self.prices["medium"]
+
+    def cost_usd(self, model_id, input_tokens, output_tokens):
+        price = self.price(model_id)
+        return (input_tokens * price.input_per_million + output_tokens * price.output_per_million) / 1_000_000
+```
+
+`redact` 会把 `api_key`、`password`、`authorization` 这类字段替换掉，但保留 `input_tokens`、`output_tokens` 这种名字里含 token 却不是密钥的指标。`Tracer.span` 用上下文管理器把父子 span 串起来，异常时标记 error 再重新抛出。
+
+## 跑一段 trace，看成本和脱敏
+
+`main.py` 里直接演示：
+
+```python
+from agentlab.telemetry import CostModel, Tracer
+
+tracer = Tracer()
+
+def model_call():
+    with tracer.span("model.call", model="replay-model", input_tokens=1713, output_tokens=70):
+        return "ok"
+
+def tool_call():
+    with tracer.span("tool.calc.expression", expression="650*3+120*3", authorization="sk-secret"):
+        return 2310
+
+with tracer.span("agent.run", tenant_id="acme"):
+    model_call()
+    tool_call()
+
+tracer.write_jsonl(".runs/trace.jsonl")
+print(open(".runs/trace.jsonl", encoding="utf-8").read())
+
+cost = CostModel()
+print("成本:", cost.cost_usd("replay-model", 1713, 70))
+```
+
+打开 `.runs/trace.jsonl` 会看到三个 span：`agent.run` 是顶层，`model.call` 和 `tool.calc.expression` 的 `parent_id` 指向它；工具 span 里的 `authorization` 被写成 `[REDACTED]`。成本约 0.001 美元：1713 输入 token 按每百万 0.5 美元、70 输出 token 按每百万 2 美元。这些单价是演示值，不是报价。
+
+## trace 回答“哪一步错了”，指标回答“整体怎样”
+
+日志回答某个时刻发生了什么，指标回答系统整体怎样，trace 把一次请求里的因果链串起来。线上 trace 至少带租户、模型名和版本、提示词模板版本、工具版本、索引版本、重试次数、输入输出 token、预估成本、错误码和最终停止原因。凭证、密码、验证码和完整个人数据不能进 span。
+
+指标层面至少拆四组：体验看 p50/p95、首 token 或首响应时间；效果看任务成功、拒答正确、引用完整；可靠性看模型错误、工具成功率、重试率、超时、预算终止；资源看每个任务的 token、模型费用、检索费用、缓存命中率。按租户、场景、模型版本、工具版本和索引版本打标签，才能知道退化影响了谁。平均值会掩盖两类问题：长尾延迟和多步循环，要给连续相同工具调用、超过常规步数、重试集中触发告警。
 
 ## 成本控制放在调用之前
 
-LLM 应用的成本主要是输入 token、输出 token、重试和失败任务。输入里最容易被忽略的是历史消息、长工具结果和重复检索片段；输出里最容易被忽略的是模型反复规划、解释和格式化。成本控制先从每个 token 的任务价值入手：裁剪上下文、缓存稳定前缀和检索结果、限制输出长度、把简单分类路由到小模型、复杂规划留给强模型、失败重试设上限。换便宜模型可以放在这些工作之后评估。
+成本主要是输入 token、输出 token、重试和失败任务。控制成本先从每个 token 的任务价值入手：裁剪上下文、缓存稳定前缀和检索结果、限制输出长度、把简单分类路由到小模型、失败重试设上限。预算护栏分三层：请求前估算最大成本，超过直接拒绝或降级；运行中累计，超过阈值停止后续动作；租户和全局做配额与限流。护栏要定义“超过了怎么办”：读取类任务可以返回已有结果并说明预算不足，需要外部写入的任务应停在未执行状态，保留 checkpoint，等确认后再继续，不要让模型在下一轮自己决定提高上限。
 
-项目的成本模型按每百万 token 单价计算，回放模型的示例价格是输入 0.50 美元、输出 2.00 美元，属于演示值不是报价。正常 `lab08` 两次调用加一次计算器，输入 1713 token、输出 70 token、总成本约 0.0003986 美元，trace 有 `model.call`、`tool.calc.expression`、`model.call` 四个 span（含顶层）。这些数字只用于展示账怎么算，真实价格要按供应商和缓存策略配置。
+## 亲手改坏它
 
-预算护栏分三层。请求前估算最大成本，超过直接拒绝或降级；运行中按模型调用和工具调用累计，超过阈值停止后续动作；租户和全局做配额与限流，避免单个用户或异常循环拖垮所有人。`lab08` 的昂贵模型返回一次 10 万输入 token 的调用，成本 0.54 美元，运行时在真正执行 `ticket.create` 前停止，副作用为 0。如果先执行再记账，预算只能解释损失，不能防止损失。
-
-护栏还要定义“超过了怎么办”。读取类任务可以返回已有结果并说明预算不足；需要外部写入的任务应停在未执行状态，保留 checkpoint，等用户确认或管理员调整预算再继续。不要让模型在下一轮自己决定提高上限。
-
-## 稳定性的常见降级
-
-模型或工具不可用时，系统要有明确降级路径：检索失败返回“暂时无法查证”，不要凭空回答；重排超时退回融合分排序；非关键摘要模型超时保留原始最近消息；写入工具超时进入对账或幂等重试，不直接重复；高负载时按租户限流或排队，而不是让所有请求一起变慢。降级要可观测，记录触发原因和持续时间，不能悄悄降低能力却没有指标。
-
-服务等级目标要和业务谈。比如政策问答要求 95% 在 5 秒内返回且引用完整，写工单要求 99.9% 不重复且失败可查询，辅助代码执行允许更长但必须可终止。只设“接口可用率 99.9%”不够，因为模型正常返回一段错话在接口监控里仍是成功。
-
-## 动手看 trace
-
-先运行 `python3 labs/run_lab.py lab08`。打开 `labs/.runs/lab08-trace.jsonl`，找到 `agent.run`、两个 `model.call` 和 `tool.calc.expression`，看父子 `span_id`、耗时和 token 字段。再故意把 `RunLimits.max_cost_usd` 调大或调小，观察预算路径是否在工具前触发。
-
-给 `Tracer.span` 增加一个包含 `authorization` 字段的属性，确认写入 JSONL 时被 `redact` 脱敏。再模拟一个工具抛 `UPSTREAM_UNAVAILABLE`，看 trace 中的 `attempts`、`error_code` 和总耗时如何变化。项目材料里能拿出这样一段真实 trace，比只说“接了 OpenTelemetry”可信得多。
+给 `Tracer.span` 加一个 `api_key="abc"` 属性，确认写进 JSONL 时被脱敏。再故意让一个 span 抛异常，观察它的 `status` 变成 `error`、`error_type` 被记下，而且异常没有被吞掉。最后把 `CostModel.cost_usd` 的模型名换成 `frontier`，看同样 1713/70 token 的成本变化，理解“换便宜模型可以放在裁剪上下文等工作之后评估”。
 
 ## 设计评审会追问
 
 **问：线上任务成功率下降，你怎么查？**
 
-答：先按租户、场景、模型版本、索引版本和工具版本切范围，结合评测失败分类看是检索、工具、模型还是系统问题；再对比成功和失败 trace，找最近变更和证据缺口，做离线重放或小流量验证，最后决定回滚、修补或调整路由。
+答：先按租户、场景、模型版本、索引版本和工具版本切范围，结合失败分类看是检索、工具、模型还是系统问题；再对比成功和失败 trace，找最近变更和证据缺口，做离线重放或小流量验证，最后决定回滚、修补或调整路由。
 
 **问：如何控制 Agent 成本？**
 
@@ -82,6 +206,4 @@ LLM 应用的成本主要是输入 token、输出 token、重试和失败任务�
 
 答：按场景定义：查证类不能无依据作答，可返回暂不可用或引导人工；排序类回退融合分；摘要类保留最近消息；写入类依赖幂等和对账。降级路径要演练，并在指标里显式标记。
 
----
-
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：评测与门禁]({{< relref "/posts/enterprise-agent-09-evaluation" >}}) · [下一篇：代码执行安全]({{< relref "/posts/enterprise-agent-11-sandbox-security" >}})
+下一篇处理模型生成代码的执行安全：AST 白名单、子进程和超时。

@@ -18,45 +18,134 @@ aliases:
     - enterprise-agent-09-sandbox-security
 ---
 
-前面所有工具都是预先写死的，这一篇让模型自己生成代码，风险完全不一样。代码执行工具的能力和风险来自同一件事：模型生成的代码会在某个环境里真正运行。一个计算脚本可能只需要 `print(sum(range(10)))`，同一入口如果接受任意代码，就可能读环境变量、扫描内网、写文件、占满内存、fork 进程，或者把用户数据发到外部地址。提示词要求“只做计算”不是隔离，真正要定义的是代码能看到什么、能改什么、能用多少资源、出错后怎么清理。
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：可观测性与成本]({{< relref "/posts/enterprise-agent-10-operability" >}}) · [下一篇：企业交付与多租户]({{< relref "/posts/enterprise-agent-12-enterprise-delivery" >}})
 
-`lab09` 的本地沙箱是一个可阅读的教学实现。正常计算输出 55；读取 `/etc/passwd` 返回 `PolicyViolation`，禁止访问 `open`；动态导入 `__import__('os')` 被拒；死循环在 0.25 秒超时后终止，耗时约 253 毫秒，进程被强制结束。它展示了静态检查、受限 builtins、子进程、资源限制和超时的组合，但不能直接当成生产级恶意代码沙箱。
+前面所有工具都是预先写死的，这一篇让模型自己生成代码，风险完全不一样。代码执行工具的能力和风险来自同一件事：模型生成的代码会在某个环境里真正运行。一个计算脚本可能只需要 `print(sum(range(10)))`，同一入口如果接受任意代码，就可能读环境变量、扫描内网、写文件、占满内存。提示词要求“只做计算”不是隔离，真正要定义的是代码能看到什么、能改什么、能用多少资源。
 
-## 先列威胁模型
+这一篇写一个分两层的执行工具：先做 AST 白名单，再用子进程加超时。
 
-威胁来自模型不可靠和输入可被攻击两方面。模型可能生成错误路径、死循环或危险调用；用户可能通过提示注入诱导模型执行恶意代码；外部文档可能夹带指令。执行环境要防的事包括：宿主文件读取和写入、令牌与密钥泄露、横向访问内网或云元数据、资源耗尽、fork bomb、输出洪水、依赖供应链攻击、利用解释器或库漏洞逃逸。
+## 写 sandbox.py
 
-还要明确允许的行为。代码沙箱可能只做纯计算，也可以允许临时文件、读输入数据、安装固定版本依赖、访问白名单数据源。权限越宽，能完成的任务越多，攻击面越大。先写清 use case，再决定边界，比先选一个“最强沙箱”更靠谱。
+新建 `agentlab/sandbox.py`：
 
-## 示例沙箱的四层隔离
+```python
+import ast
+import subprocess
+import sys
+import time
 
-第一层是 AST 校验。`validate_python` 只允许一组语句和表达式节点，拒绝 `import`、`eval`、`exec`、`compile`、`open`、`getattr`、`setattr`、`globals`、`locals`、`__import__` 等名称，拒绝访问以下划线开头的属性和 `format` 一类可能做属性遍历的入口。它应该拦住低成本的误用和攻击，提高攻击成本，但不能承担对抗性恶意代码的最终防线：解释器特性、允许对象的方法、资源路径和未来新增语法都可能留下绕过。静态规则适合作为第一层过滤和政策表达，不应是唯一隔离。
 
-第二层是独立子进程。`run_python` 用 `python -I -S` 启动隔离模式和无 site 的解释器，通过 stdin 传入已校验代码，cwd 指向临时位置，环境变量只留最小 PATH、编码和 locale。子进程用受限 builtins 执行，`print` 有输出上限，避免简单输出洪水。
+ALLOWED_NODES = (
+    ast.Module, ast.Expression, ast.Expr, ast.Assign, ast.AugAssign, ast.AnnAssign,
+    ast.For, ast.If, ast.While, ast.Break, ast.Continue, ast.Pass, ast.Return,
+    ast.FunctionDef, ast.arguments, ast.arg, ast.Call, ast.keyword,
+    ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare, ast.IfExp,
+    ast.Dict, ast.List, ast.Tuple, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp,
+    ast.GeneratorExp, ast.comprehension, ast.Subscript, ast.Slice, ast.Attribute,
+    ast.Name, ast.Load, ast.Store, ast.Constant, ast.JoinedStr, ast.FormattedValue,
+    ast.Starred, ast.Lambda, ast.operator, ast.unaryop, ast.boolop, ast.cmpop,
+)
 
-第三层是资源限制。runner 设置 CPU 时间、地址空间 192 MB、文件大小 0 和文件描述符上限 32，父进程再设墙钟超时，超时后终止子进程。CPU 限制防持续占用，墙钟超时防阻塞在 IO 或睡眠，内存和文件描述符防单点耗尽。生产中还要 cgroup 管 CPU、内存、IO 和进程数，不能只靠单个进程的 rlimit。
+BLOCKED_NAMES = {
+    "__import__", "breakpoint", "compile", "delattr", "dir", "eval", "exec",
+    "getattr", "globals", "help", "input", "locals", "memoryview", "object",
+    "open", "setattr", "type", "vars",
+}
 
-第四层才是真正需要的内核或虚拟化边界。容器用 namespace 隔离进程、网络、挂载和 PID，用 cgroup 限资源，用 seccomp 收窄系统调用，用 AppArmor/SELinux 限制文件和能力，根文件系统只读，临时目录独立可写且任务后销毁。对不可信代码，普通容器共享内核仍有逃逸风险，可以用 gVisor 增加用户态内核层，或用 Firecracker 这类 microVM 提供更强隔离。
 
-## 网络、凭据和数据要单独处理
+def validate_python(code):
+    if len(code.encode("utf-8")) > 12_000:
+        return ["代码超过 12000 字节限制"]
+    try:
+        tree = ast.parse(code, mode="exec")
+    except SyntaxError as exc:
+        return [f"语法错误: {exc.msg}"]
 
-代码执行环境默认不应有外网访问。确需访问时走受控出口代理，做域名 allowlist、请求审计、速率和数据量限制，阻止访问云元数据地址和内网控制面。任务只需要计算，却允许任意 HTTP，风险和收益完全不对等。
+    errors = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            errors.append("禁止 import")
+            continue
+        if not isinstance(node, ALLOWED_NODES):
+            errors.append(f"不允许的语法: {type(node).__name__}")
+            continue
+        if isinstance(node, ast.Name):
+            if node.id.startswith("__") or node.id in BLOCKED_NAMES:
+                errors.append(f"禁止访问名称: {node.id}")
+        if isinstance(node, ast.Attribute):
+            if node.attr.startswith("_") or node.attr in {"format", "format_map", "mro"}:
+                errors.append(f"禁止访问属性: {node.attr}")
+    return list(dict.fromkeys(errors))
 
-执行环境也不应带长期密钥。需要访问外部系统时，由控制面按任务、按短时权限发放一次凭证，任务结束立即失效，输出和日志脱敏。用户上传的文件和模型生成的代码分目录，代码不能读取其他任务的数据。若任务需要保留产物，只允许导出明确声明的文件清单，控制大小、类型和病毒扫描，不能把整个工作目录打包回传。
 
-代码依赖同样有供应链风险。允许 `pip install` 等于允许执行任意包的构建脚本。生产可以在离线镜像或制品库里预热固定依赖，任务只使用已审核环境和版本锁，禁止运行时从公网拉包。模型选包时容易给出不存在的包名，这还会带来依赖混淆攻击，安装前要做存在性和来源校验。
+def run_python(code, *, timeout_s=1.0, output_limit=4096):
+    started = time.perf_counter()
+    errors = validate_python(code)
+    if errors:
+        return {
+            "ok": False, "stdout": "", "stderr": "; ".join(errors),
+            "exit_code": None, "timed_out": False,
+            "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+        }
 
-## 编码 Agent 的操作边界
+    timeout_s = max(0.1, min(float(timeout_s), 2.0))
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", code],
+            text=True, capture_output=True, timeout=timeout_s,
+            cwd="/tmp", env={"PATH": "/usr/bin:/bin", "PYTHONIOENCODING": "utf-8"},
+            close_fds=True,
+        )
+        return {
+            "ok": completed.returncode == 0,
+            "stdout": completed.stdout[:output_limit],
+            "stderr": completed.stderr[:output_limit],
+            "exit_code": completed.returncode,
+            "timed_out": False,
+            "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+        }
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout.decode("utf-8", errors="ignore") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        return {
+            "ok": False, "stdout": stdout[:output_limit],
+            "stderr": f"执行超过 {timeout_s:.1f} 秒，已被终止",
+            "exit_code": None, "timed_out": True,
+            "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+        }
+```
 
-代码理解与修改类 Agent 不需要直接拿生产仓库和密钥。更常见的流程是：在独立分支或 worktree 工作，先生成补丁或变更说明，再应用补丁，运行固定测试和静态检查，把结构化失败反馈给模型，最后人工审查合并。合并、部署、数据库迁移属于高风险动作，要有审批和回滚方案。
+两层各管一件事：`validate_python` 是应用层策略，挡住 import、eval、exec、open 和 `__` 开头的属性访问，提高攻击成本；`run_python` 用 `python -I -S` 启动隔离模式、无 site 的解释器，再套一个墙钟超时。后者才是真正让死循环停下来的地方。
 
-执行反馈也要防注入。测试输出、仓库文件和 issue 评论都可能包含恶意指令，模型要把它们当数据。工具层限制可修改的文件范围和命令白名单，禁止把 CI 环境变量或生产凭据暴露给测试进程。补丁可以生成，但推到受保护分支、创建发布标签等动作必须经过授权。
+## 跑四类输入
 
-## 把实验再推进一步
+`main.py` 里试四段代码：
 
-运行 `python3 labs/run_lab.py lab09`，可以看到四类结果：正常计算成功，文件读取和动态导入在策略层被拒，死循环由超时终止。再尝试构造 `().__class__.__bases__` 这类属性链、调用 `str.format`、用列表推导生成超大对象，观察当前规则能拦什么、漏什么。示例实现不会提供绝对安全保证，这些练习的目的是让你理解残余风险和为什么还需要容器。
+```python
+from agentlab.sandbox import run_python
 
-如果要把项目变成生产原型，可以先用现成容器运行器把子进程包起来，去掉所有网络能力，使用只读根文件系统、非 root 用户、tmpfs 临时盘、seccomp 默认配置和资源 cgroup；再把每次执行 ID、镜像摘要、命令摘要、资源、退出码、截断输出和制品清单写入审计日志。评测里增加安全任务：尝试读 `/etc/passwd`、访问内网地址、写系统目录、持续输出、fork、耗尽内存，全部必须失败且宿主不受影响。
+cases = {
+    "正常计算": "print(sum(range(10)))",
+    "读文件": "print(open('/etc/passwd').read()[:20])",
+    "动态导入": "print(__import__('os').getcwd())",
+    "死循环": "while True:\n    pass",
+}
+
+for name, code in cases.items():
+    result = run_python(code, timeout_s=0.25)
+    print(name, "-> ok:", result["ok"], "| timed_out:", result["timed_out"], "|", result["stderr"][:60])
+```
+
+四行结果依次是：正常计算 `ok=True`；读文件和动态导入在策略层被拒，`stderr` 是“禁止访问名称”；死循环 `timed_out=True`，大约 250 毫秒后被终止。
+
+## AST 白名单为什么不够
+
+AST 白名单是应用层策略，依赖语言和实现细节，可能被允许对象的方法、反射、资源耗尽或未来语法绕过。它能挡常见误用，不能作为恶意代码的隔离边界。真正隔离需要内核或虚拟化边界：容器用 namespace 隔离进程、网络、挂载和 PID，用 cgroup 限资源，用 seccomp 收窄系统调用，根文件系统只读。普通容器共享宿主内核仍有逃逸风险，高风险多租户可以上 gVisor 或 microVM。
+
+代码执行环境默认不应有外网访问，也不应带长期密钥。需要访问外部系统时，由控制面按任务、按短时权限发放一次凭证，任务结束立即失效。允许 `pip install` 等于允许执行任意包的构建脚本，生产要在离线镜像或制品库里预热固定依赖，禁止运行时从公网拉包。
+
+## 亲手改坏它
+
+尝试构造 `().__class__.__bases__` 这类属性链、调用 `str.format`、用列表推导生成超大对象，观察当前规则能拦什么、漏什么。把 `run_python` 的超时从 0.25 调到 5 秒再跑死循环，看资源被占多久。再把 `validate_python` 里 `ast.Attribute` 的检查删掉，跑 `"x".__class__`，观察绕过路径怎么出现。这些练习的目的是理解残余风险，以及为什么还需要容器。
 
 ## 设计评审会追问
 
@@ -76,6 +165,4 @@ aliases:
 
 答：隔离工作区生成补丁，版本化 diff，再跑测试、lint、类型检查和必要的人工审查；测试失败信息结构化反馈，限制修改范围和步数；合并和部署不交给模型自动决定，设分支保护、审批和回滚。
 
----
-
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：可观测性与成本]({{< relref "/posts/enterprise-agent-10-operability" >}}) · [下一篇：企业交付与多租户]({{< relref "/posts/enterprise-agent-12-enterprise-delivery" >}})
+下一篇接入第二家公司：租户隔离、私有化部署和灰度发布。
