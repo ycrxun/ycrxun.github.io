@@ -1,6 +1,6 @@
 ---
-title: "企业 Agent 工程实战：从执行循环到生产交付"
-description: "围绕一个可运行的企业服务台项目，展开 Agent 运行时、工具协议、企业 RAG、知识治理、评测、成本、安全与多租户交付。"
+title: "企业 Agent 工程实战：把一个服务台 Agent 从零搭起来"
+description: "围绕一个可运行的企业服务台项目，从 LLM 与 Agent 的区别一路讲到运行时、工具、RAG、评测、安全与多租户交付。"
 slug: enterprise-agent-course
 date: 2026-12-30T20:40:00+08:00
 draft: false
@@ -15,9 +15,9 @@ series:
 series_order: 99
 ---
 
-这套课程从一个可运行的企业服务台项目出发，讨论 Agent 如何调用工具、管理上下文、使用企业知识、控制权限和成本，并让这些能力在故障与变更中保持可解释、可恢复、可比较。
+这个系列从一个可运行的企业服务台项目出发，讨论 Agent 如何调用工具、管理上下文、使用企业知识、控制权限和成本，并让这些能力在故障与变更中保持可解释、可恢复、可比较。
 
-课程使用一个贯穿项目：**星桥科技内部服务台 Agent**。员工可以问差旅报销、VPN 故障、工单进度，也可以让 Agent 创建工单、执行计算和运行受限 Python。项目保留了企业场景里最容易出错的几件事：两个租户、保密文档、同一主题的新旧政策、过期指南、外部同步的可疑内容和有副作用的写操作。
+贯穿全篇的是一个具体项目：**星桥科技内部服务台 Agent**。员工可以问差旅报销、VPN 故障、工单进度，也可以让 Agent 创建工单、执行计算和运行受限 Python。项目保留了企业场景里最容易出错的几件事：两个租户、保密文档、同一主题的新旧政策、过期指南、外部同步的可疑内容和有副作用的写操作。
 
 ## 先跑起来
 
@@ -43,34 +43,32 @@ export LLM_MODEL="your-model-name"
 
 真实模型实验应作为下一层验证：保持同一套任务集和门禁，多次运行，记录方差，再评估提示词、流程或模型选型是否真的更好。
 
-## 系列目录
+## 十七篇按顺序读
 
-| 篇目 | 主题 | 对应实验 | 实践产出 |
-| --- | --- | --- | --- |
-| [00]({{< relref "/posts/enterprise-agent-00-map" >}}) | 画出 Agent 工程的能力地图 | 跑通全量实验 | 能力地图和实践产出 |
-| [01A]({{< relref "/posts/enterprise-agent-01a-agent-foundations" >}}) | LLM 与 Agent 的区别、ReAct、Plan-and-Execute 与状态机 | 对照案例分类 | 能判断何时不用自由规划 |
-| [01]({{< relref "/posts/enterprise-agent-01-agent-loop" >}}) | Agent 执行循环与运行时 | `lab01` | 一条可追踪的工具调用链 |
-| [02]({{< relref "/posts/enterprise-agent-02-tools-protocol" >}}) | 工具协议、重试与幂等 | `lab02` | 确认丢失时不重复建单的写工具 |
-| [02A]({{< relref "/posts/enterprise-agent-02a-tooling-schema-mcp" >}}) | Pydantic、JSON Schema、按需工具与 MCP | `lab02` | 设计工具目录、校验链和 MCP 边界 |
-| [03]({{< relref "/posts/enterprise-agent-03-planning-recovery" >}}) | 规划、重规划和断点恢复 | `lab03` | 可恢复的任务状态机 |
-| [04]({{< relref "/posts/enterprise-agent-04-context-memory" >}}) | 上下文预算与记忆 | `lab04` | 固定 token 预算的上下文包 |
-| [05]({{< relref "/posts/enterprise-agent-05-rag" >}}) | 解析、切分、混合检索与重排 | `lab05` | 可解释的企业检索链路 |
-| [06]({{< relref "/posts/enterprise-agent-06-governance" >}}) | 权限、时效、版本、冲突与注入 | `lab06` | 一套可审计的知识治理规则 |
-| [07]({{< relref "/posts/enterprise-agent-07-evaluation" >}}) | 任务级评测与回归门禁 | `lab07` | 能拒绝坏改动的发布门禁 |
-| [08]({{< relref "/posts/enterprise-agent-08-operability" >}}) | 可观测性、成本与稳定性 | `lab08` | 基于 trace 的排障和预算护栏 |
-| [09]({{< relref "/posts/enterprise-agent-09-sandbox-security" >}}) | 代码执行与安全边界 | `lab09` | 分层沙箱与威胁模型 |
-| [10]({{< relref "/posts/enterprise-agent-10-enterprise-delivery" >}}) | 多租户、私有化与发布 | `lab10` | ToB 部署、隔离与灰度方案 |
-| [11]({{< relref "/posts/enterprise-agent-11-capstone" >}}) | 综合项目：从代码到可复盘系统 | `lab11` | 架构图、项目说明和扩展计划 |
-| [12]({{< relref "/posts/enterprise-agent-12-new-paradigms" >}}) | 上下文工程、多 Agent、长任务 | `lab12` | 用数据判断是否增加编排复杂度 |
-| [12A]({{< relref "/posts/enterprise-agent-12a-async-concurrency" >}}) | asyncio 并发、限流、取消与 Go/Java 对照 | `lab14` | 画出有界、可取消的工具编排 |
-| [13]({{< relref "/posts/enterprise-agent-13-foundations" >}}) | 计算机基础与 Agent 场景 | `lab13` | 15 道基础问题的回答骨架 |
-| [14]({{< relref "/posts/enterprise-agent-14-review-handbook" >}}) | 项目复盘与技术评审的七个练习 | 全量复跑 | 项目稿、系统设计题和评审追问清单 |
+每篇都从前一篇留下的问题开始，不用跳着找。序号就是阅读顺序。
 
-## 建议阅读顺序
+| 篇目 | 主题 | 对应实验 |
+| --- | --- | --- |
+| [00]({{< relref "/posts/enterprise-agent-00-overview" >}}) | 这个系列怎么读 | 跑通全量实验 |
+| [01]({{< relref "/posts/enterprise-agent-01-agent-foundations" >}}) | LLM 与 Agent 的区别、ReAct、Plan-and-Execute 与状态机 | 对照案例分类 |
+| [02]({{< relref "/posts/enterprise-agent-02-agent-loop" >}}) | 执行循环与运行时 | `lab01` |
+| [03]({{< relref "/posts/enterprise-agent-03-tools-protocol" >}}) | 工具协议、重试与幂等 | `lab02` |
+| [04]({{< relref "/posts/enterprise-agent-04-tooling-schema-mcp" >}}) | Pydantic、JSON Schema、按需工具与 MCP | `lab02` |
+| [05]({{< relref "/posts/enterprise-agent-05-planning-recovery" >}}) | 规划、重规划和断点恢复 | `lab03` |
+| [06]({{< relref "/posts/enterprise-agent-06-context-memory" >}}) | 上下文预算与记忆 | `lab04` |
+| [07]({{< relref "/posts/enterprise-agent-07-rag" >}}) | 解析、切分、混合检索与重排 | `lab05` |
+| [08]({{< relref "/posts/enterprise-agent-08-governance" >}}) | 权限、时效、版本、冲突与注入 | `lab06` |
+| [09]({{< relref "/posts/enterprise-agent-09-evaluation" >}}) | 任务级评测与回归门禁 | `lab07` |
+| [10]({{< relref "/posts/enterprise-agent-10-operability" >}}) | 可观测性、成本与稳定性 | `lab08` |
+| [11]({{< relref "/posts/enterprise-agent-11-sandbox-security" >}}) | 代码执行与安全边界 | `lab09` |
+| [12]({{< relref "/posts/enterprise-agent-12-enterprise-delivery" >}}) | 多租户、私有化与发布 | `lab10` |
+| [13]({{< relref "/posts/enterprise-agent-13-capstone" >}}) | 综合项目：从代码到可复盘系统 | `lab11` |
+| [14]({{< relref "/posts/enterprise-agent-14-multi-agent" >}}) | 上下文工程、多 Agent、长任务 | `lab12` |
+| [15]({{< relref "/posts/enterprise-agent-15-async-concurrency" >}}) | asyncio 并发、限流、取消与 Go/Java 对照 | `lab14` |
+| [16]({{< relref "/posts/enterprise-agent-16-foundations" >}}) | 计算机基础与 Agent 场景 | `lab13` |
+| [17]({{< relref "/posts/enterprise-agent-17-review-handbook" >}}) | 项目复盘与技术评审 | 全量复跑 |
 
-第一次阅读可以沿系列目录从 00 顺序展开；如果希望先跑通一套可演示的工程链路，可先读 00、01A、01、02、02A、03、05、06、07、08、11、12A、14，其余文章作为需要时的专题补充。
-
-## 每篇怎么学
+## 读的时候问自己
 
 读完一节，合上文档，用自己的话回答三个问题：它解决什么故障，关键状态或约束是什么，怎么用实验证明。每个实验至少做一次「改坏再修」：把 `max_attempts` 调小、把预算调紧、删掉一条权限过滤，观察指标或测试怎么变。真正有说服力的细节，通常来自你亲手制造的失败。
 
