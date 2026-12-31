@@ -18,8 +18,6 @@ aliases:
     - enterprise-agent-05-rag
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：上下文与记忆]({{< relref "/posts/enterprise-agent-06-context-memory" >}}) · [下一篇：知识治理]({{< relref "/posts/enterprise-agent-08-governance" >}})
-
 上一篇说上下文里最值钱的往往是企业自己的文档。这一篇就把这些文档变成能进上下文的证据。很多 RAG 演示停在“把文档切块、算 embedding、取 top 5”，到了企业环境，切分、关键词召回和向量召回各有各的坑。先写一个能跑的检索链路，再拆每一步的取舍。
 
 ## 写 ingest.py：文档和切块
@@ -306,3 +304,7 @@ BM25 对错误码、型号、专有名词和数字很稳，比如 `TUN-17`、`ch
 答：人工标注查询对应的相关文档或片段，算 recall@k、precision@k、MRR/NDCG，同时看无答案查询的误召回和过滤后的可召回率。最终回答成功率是端到端指标，检索命中后模型仍可能用错证据，两者要分开看。
 
 下一篇处理搜索分数管不了的东西：权限、时效、版本和冲突。哪怕相似度第一，不该看的、过期的和被替代的文档也不能直接进答案。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：上下文与记忆]({{< relref "/posts/enterprise-agent-06-context-memory" >}}) · [下一篇：知识治理]({{< relref "/posts/enterprise-agent-08-governance" >}})

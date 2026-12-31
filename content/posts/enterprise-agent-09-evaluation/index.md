@@ -18,8 +18,6 @@ aliases:
     - enterprise-agent-07-evaluation
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：知识治理]({{< relref "/posts/enterprise-agent-08-governance" >}}) · [下一篇：可观测性与成本]({{< relref "/posts/enterprise-agent-10-operability" >}})
-
 到这里，系统已经能查、能答，也能挡住越权和旧文档。但还缺一样东西：怎么证明改完真的变好了。改一句 prompt，几个 demo 看起来更顺了；上线后任务完成率却下降。这一篇写一个任务级评测器，再把它变成一个能拒绝坏改动的门禁。
 
 ## 先给 RunState 记下工具结果
@@ -193,3 +191,7 @@ print("门禁:", evaluate_gate(summary))
 答：适合开放文本的辅助评分，但要给出清晰 rubric，对齐人工标注，定期校准，避免和被评模型同源偏差。事实、数字、权限和写操作等可结构化检查的部分优先用确定性断言。
 
 下一篇给系统加上 trace、成本和预算护栏，让线上半夜出事时能定位止损。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：知识治理]({{< relref "/posts/enterprise-agent-08-governance" >}}) · [下一篇：可观测性与成本]({{< relref "/posts/enterprise-agent-10-operability" >}})

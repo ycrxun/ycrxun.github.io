@@ -17,8 +17,6 @@ aliases:
     - enterprise-agent-04-context-memory
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：规划与恢复]({{< relref "/posts/enterprise-agent-05-planning-recovery" >}}) · [下一篇：企业知识库检索]({{< relref "/posts/enterprise-agent-07-rag" >}})
-
 上一篇把长任务的进度存进了 checkpoint，但模型每一轮真正看到的，是打包好的上下文。一个订酒店任务聊到第十轮，用户最早说的“预算不超过 8000 元、不要不可退款、必须用公司协议价”还在不在上下文里？如果每轮都把全部消息塞进去，迟早超窗口；如果只保留最近几条，最早的约束会消失。
 
 这一篇写一个能按预算打包上下文的 `MemoryState`，先复现“只留最近几条”的问题，再看怎么修。
@@ -166,3 +164,7 @@ print("预算包 token 估算:", __import__("agentlab.models", fromlist=["estima
 答：用带必须保留事实和答案引用的任务集，比较压缩前后的事实保留率、任务成功率、token、延迟和成本。特别加入旧约束、否定条件、数字和日期，它们比一般叙述更容易在摘要里丢。
 
 下一篇让企业文档变成能进上下文的证据：解析、切分、关键词召回和向量召回。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：规划与恢复]({{< relref "/posts/enterprise-agent-05-planning-recovery" >}}) · [下一篇：企业知识库检索]({{< relref "/posts/enterprise-agent-07-rag" >}})

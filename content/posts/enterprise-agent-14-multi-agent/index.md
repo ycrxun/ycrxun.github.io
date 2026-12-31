@@ -18,77 +18,112 @@ aliases:
     - enterprise-agent-12-new-paradigms
 ---
 
-项目已经能跑，接下来最容易踩的坑，是没想清楚就往上叠复杂度。“上下文工程”“多智能体协作”“长程任务”很容易被用来包装普通工程问题。一个任务能不能由一个 Agent 加清晰工具完成，什么时候需要拆成多个角色，拆分后多出来的 token、延迟、交接损失和故障点是否值得，这些都需要判断和实验。
+项目已经能跑，接下来最容易踩的坑，是没想清楚就往上叠复杂度。“上下文工程”“多智能体协作”“长程任务”很容易被用来包装普通工程问题。一个任务能不能由一个 Agent 加清晰工具完成，什么时候需要拆成多个角色，拆分后多出来的 token、延迟、交接损失是否值得，这些需要算，不能拍脑袋。
 
-`lab12` 不调用多个真实模型，它用可替换的工作量输入估算并行收益。三个独立子任务串行需要 27 秒、14100 token；三个 worker 并行后关键路径约 12 秒，总耗时加调度为 12.35 秒，token 升到 15500，增加约 9.9%。只给一个 worker 时，多 Agent 反而比单 Agent 慢 0.35 秒；两个有依赖的步骤只能沿 DAG 串行，启动两个 worker 没有并行收益，只增加交接成本。
+这一篇写一个可行性计算器：输入你测到的每个分支耗时和 token，输出串行与并行的墙钟时间和 token 代价。
 
-它只是一个可行性计算器：用你测到的单分支工作量，先算并行上界和 token 代价，再决定值不值得做 PoC，不能当成多 Agent 的实证结论。
+## 写 orchestration.py
 
-## 单 Agent 的默认优势
+新建 `agentlab/orchestration.py`：
 
-一个 Agent 共享完整上下文，没有交接损耗，工具日志和 checkpoint 只有一条线，调试简单，成本低。对大多数企业问答和流程任务，单 Agent 加工作流、工具和权限已经足够。把它拆成“研究员、写作员、审核员”三个角色，常常只是让三个提示词轮流复述同一份材料，最终质量取决于证据和工具，不取决于角色名字。
+```python
+from dataclasses import dataclass
 
-单 Agent 也会遇到瓶颈。上下文塞满多个独立领域材料时，关键信息被稀释；长任务里规划、执行、复核混在一套提示词里，目标容易漂移；一个 Agent 拥有所有工具的权限，攻击面更大；多个互不依赖的调查本来可以并行，串行会拖长 wall-clock。这些才是多 Agent 的可能动机。
 
-## 什么时候拆分有价值
+@dataclass(frozen=True)
+class Branch:
+    name: str
+    effort_ms: float
+    tokens: int
 
-第一是独立并行。代码仓库里同时分析三个模块的影响面，或一次事件里同时查指标、日志和变更记录，各分支需要不同工具、不同数据，结果最后汇总。并行能缩短关键路径，但总 token 通常上升，因为每个分支都要上下文、系统提示和交接摘要。
 
-第二是上下文隔离。某个分支要读大量日志或长文档，读完只返回结构化结论和引用，主 Agent 不用把原始材料全部装进上下文。这里子 Agent 像一个有界函数：输入明确，输出 schema 明确，失败可重试，预算独立。它不是拥有自由意志的新角色。
+def simulate(branches, *, max_workers=3, supervisor_overhead_ms=350.0,
+             handoff_tokens_per_branch=300, integration_tokens=600, supervisor_tokens=500):
+    if not branches:
+        raise ValueError("at least one branch is required")
+    single_wall = sum(branch.effort_ms for branch in branches)
+    single_tokens = sum(branch.tokens for branch in branches) + integration_tokens
 
-第三是权限隔离。高风险写操作可以交给只暴露特定工具、需要审批的执行角色，分析角色没有写权限。安全边界应由服务端 scope 和工具注册表实现，角色提示词只是辅助。哪怕多 Agent 失败，权限也不能绕过。
+    ordered = sorted(branches, key=lambda item: -item.effort_ms)
+    lanes = [0.0 for _ in range(max(1, max_workers))]
+    for branch in ordered:
+        lane = min(range(len(lanes)), key=lambda index: lanes[index])
+        lanes[lane] += branch.effort_ms
+    multi_wall = max(lanes) + supervisor_overhead_ms
+    multi_tokens = (
+        sum(branch.tokens for branch in branches)
+        + handoff_tokens_per_branch * len(branches)
+        + integration_tokens
+        + supervisor_tokens
+    )
+    return {
+        "single": {"wall_ms": single_wall, "tokens": single_tokens},
+        "multi": {
+            "wall_ms": round(multi_wall, 2), "tokens": int(multi_tokens),
+            "max_workers": max_workers, "critical_lane_ms": round(max(lanes), 2),
+        },
+        "delta": {
+            "wall_saved_ms": round(single_wall - multi_wall, 2),
+            "wall_ratio": round(multi_wall / single_wall, 3) if single_wall else 1.0,
+            "token_increase_ratio": round(multi_tokens / single_tokens, 3) if single_tokens else 1.0,
+        },
+    }
+```
 
-第四是单独评测和复用。某个子任务像稳定的微服务，例如代码检索、日志分析、财务计算，有独立评测集和明确接口，可以单独优化和缓存。若拆分后接口模糊、产物不可验证，维护成本通常超过收益。
+它用贪心把分支按耗时从大到小塞进最短的 lane，算出并行的关键路径上界。这不是多 Agent 的实证结论，只是一个规划计算器：用你测到的单分支工作量，先算值不值得做 PoC。
 
-## 常见编排模式和失败
+## 跑三组数字
 
-Supervisor-worker 最常用：主管拆任务、分配给 worker、收集结果、处理失败。它容易理解，但主管可能拆错、漏掉依赖、把 worker 的自然语言汇报当事实。可靠实现要求任务描述结构化，worker 返回机器可校验的结果和证据引用，主管只根据状态和产物合并。
+`main.py` 里比较三种情况：
 
-流水线把步骤固定成阶段，例如检索、抽取、校验、生成、审查，适合步骤清楚且顺序稳定的任务。它本质上更接近工作流，受益于可测试和可观测，不必为了“多 Agent”让角色自由决定流程。
+```python
+from agentlab.orchestration import Branch, simulate
 
-辩论或评审模式适合有明确评价标准的开放任务，让不同模型或角色从不同角度找错。成本高，且可能互相强化错误；只有当你证明它能降低错误率、而不是只让答案更长时，才值得保留。
+three = [Branch("指标", 9000, 5000), Branch("日志", 9000, 4600), Branch("变更记录", 9000, 4500)]
+one = [Branch("单调查", 9000, 5000)]
+dependent = [Branch("先确认窗口再对比批次", 18000, 8000)]
 
-多 Agent 的典型故障有：交接摘要丢约束，消息格式不兼容，循环委派没人收敛，两个 worker 重复做同一件事，工具副作用重复执行，token 和延迟翻倍，错误无法定位到哪个分支，权限提升或数据串用。没有共享状态和版本化产物，排障会比单 Agent 难一个数量级。
+for name, branches in [("三个独立分支", three), ("只有一个分支", one), ("两步有依赖", dependent)]:
+    result = simulate(branches)
+    print(name, "wall:", result["single"]["wall_ms"], "->", result["multi"]["wall_ms"],
+          "| token 增加:", result["delta"]["token_increase_ratio"])
+```
 
-## 长任务靠状态，不靠更长 prompt
+三个独立分支从 27000 毫秒降到约 9350 毫秒，但 token 增加；只有一个分支时，多 Agent 反而因为调度开销变慢（9000 变成 9350）；两步有依赖时，只能把两步合成一条 18000 毫秒的链，worker 数量帮不上忙，因为第二步依赖第一步的结果。
 
-长程任务先要把任务变成可恢复的长期状态：目标、约束、计划节点、依赖、每步输入输出引用、验收标准、预算、人工审批点和终止条件。每完成一个节点就更新状态；子任务失败时保留错误和已产生产物，支持重试、替换或人工接管。多开 Agent 可以放到状态机制之后评估。
+## 什么时候拆分才有价值
 
-上下文压缩要和状态分离。计划账本、产物索引和待办用结构化存储，模型每轮看到摘要和当前节点所需材料；原始日志、文件和证据留有引用，需要时再读。这样窗口大小不再决定任务能走多远。定期让模型复盘“已完成、未完成、阻塞、风险”可以作为辅助，但状态是否推进由运行时的产物和验收条件决定。
+第一是独立并行：同时分析三个模块的影响面，或一次事件里同时查指标、日志和变更记录，各分支需要不同工具、不同数据，结果最后汇总。并行能缩短关键路径，但总 token 通常上升。
 
-长任务还要防目标漂移和无限反思。设最大步数、最大重规划次数、每阶段预算、无进展检测和人工检查点。阶段性产物最好能独立验收，比如“找到三份相关合同并提取金额”产出一个有 schema 的列表，不能只说“已研究完成”。
+第二是上下文隔离：某个分支要读大量日志或长文档，读完只返回结构化结论和引用，主 Agent 不用把原始材料全部装进上下文。这里子 Agent 像一个有界函数：输入明确，输出 schema 明确，失败可重试，预算独立。
 
-## 如何做一次可信的可行性验证
+第三是权限隔离：高风险写操作交给只暴露特定工具、需要审批的执行角色，分析角色没有写权限。安全边界应由服务端 scope 和工具注册表实现，角色提示词只是补充，不能替代。
 
-先写清楚假设：并行分支是否真的独立，单 Agent 的哪个指标不够，是延迟、成功率、上下文超限还是权限。再测单 Agent 基线，记录每个分支的耗时、token、失败率和交接后的成功率。用 `lab12` 的估算器代入这些实测值，算并行后的关键路径、总 token 和理论上界；如果上界都达不到目标，直接停。
+单 Agent 的默认优势是共享完整上下文、没有交接损耗、工具日志和 checkpoint 只有一条线、调试简单、成本低。把它拆成“研究员、写作员、审核员”三个角色，常常只是让三个提示词轮流复述同一份材料，最终质量取决于证据和工具，不取决于角色名字。
 
-之后做最小 PoC。只拆一个最有价值的独立分支，保持主流程和其他工具不变；为子任务定义输入、输出 schema、超时、预算和证据要求；比较单 Agent 与拆分后的任务成功率、p95、每个成功任务成本、重复副作用和失败位置。设 kill criteria，例如成功率没有提升、成本超过预算、延迟只改善 10% 而复杂度翻倍，就不上线。
+## 亲手改坏它
 
-最后把结论写成决策记录：在什么任务分布下拆分，哪些仍走单 Agent，成本上界是多少，灰度发现什么，什么条件下回退。“我们测了什么，所以没有采用”通常是更有价值的结论，也比“我们用了 multi-agent”更能说明判断力。
-
-## 亲手算三种情况
-
-运行 `python3 labs/run_lab.py lab12`。三个独立分支三路并行时，`delta.wall_saved_ms` 是 14650，`token_increase_ratio` 约 1.099；三路只开一个 worker 时，`wall_saved_ms` 为 -350，说明并行结构没有并行资源时只会增加开销；有依赖的链路即使 `max_workers=2`，`parallel_speedup_upper_bound` 仍是 1.0，因为 DAG 只能串行。
-
-把分支工作量改成两个 5 秒、一个 15 秒，再改成五个任务竞争三个 worker，观察关键路径和 token 变化。然后把 `handoff_tokens_per_branch` 调到更接近真实值，例如交接一份长报告需要 2000 token，重新判断收益。这个练习训练你先问“分支是否独立、交接多大、有没有 worker 并行度”，再判断多 Agent 是否更快。
+把 `max_workers` 从 3 改成 1，再看三个独立分支：wall 回到串行水平，甚至因为调度开销更慢。把 `handoff_tokens_per_branch` 调成 2000，观察 token 代价如何吃掉并行省下的时间。最后把有依赖的两步当成两个独立分支喂给 `simulate`，它会错误地给出并行收益——这正是依赖关系必须自己在 DAG 里建模、不能只靠 worker 数的原因。
 
 ## 设计评审会追问
 
-**问：多 Agent 一定比单 Agent 好吗？**
+**问：什么时候用多 Agent，什么时候不用？**
 
-答：不一定。多 Agent 在独立并行、上下文隔离、权限分离和模块复用时有价值，代价是交接丢失、token 和延迟上升、重复副作用、调试和版本管理复杂。先用单 Agent 和工作流建立基线，再按任务分布做 A/B 或 PoC。
+答：先看是否有独立并行、上下文隔离或权限隔离的明确收益，再用测到的分支耗时和 token 算并行上界和代价。单 Agent 加清晰工具能完成的任务，拆角色往往只增加交接和 token。
 
-**问：为什么很多 multi-agent 项目没有效果？**
+**问：多 Agent 的交接怎么做？**
 
-答：角色划分没改变信息或工具，只是重复处理同一上下文；子任务依赖强，无法真正并行；交接产物是自然语言而非 schema；缺少共享状态、预算和失败处理；最终质量受检索和工具限制，增加角色不能补证据。
+答：把子任务当成有界函数：输入、输出 schema、预算、失败语义都明确，结果结构化返回，主 Agent 只消费结论和引用，不消费原始大材料。交接要可重试、可恢复，不能靠自然语言互相猜。
 
-**问：长任务怎么避免跑偏或无限循环？**
+**问：长任务和多 Agent 是什么关系？**
 
-答：计划节点有可验收产物，状态独立持久化，记录已完成和待办；设步数、重规划、预算和无进展停止条件，阶段检查点可人工审批或恢复；子任务失败有升级路径，不靠模型自己说“继续努力”。
+答：长任务先要长期状态和断点恢复，多 Agent 是可选的并行或隔离手段，不是长任务的必然解。把长任务拆给多个角色，交接和一致性成本会更高。
 
-**问：上下文工程具体指什么？**
+**问：怎么评估多 Agent 是否值得？**
 
-答：为每轮决策选择和组织必要信息：稳定指令、任务与约束、压缩历史和证据，控制 token 预算、相关性、时效、权限和可引用性；大材料外部存储、按需取用，工具输出结构化摘要。它和目标、状态、权限一起设计，不是简单扩上下文窗口。
+答：同一任务集上比较单 Agent 和多 Agent 的任务成功率、墙钟时间、token、成本和失败分类。看的是并行收益是否盖过交接和 token 代价，而不是角色数量。
+
+下一篇回到语言运行时本身：用 asyncio 把工具调用真正并发起来，并处理限流、超时和取消。
 
 ---
 

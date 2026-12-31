@@ -18,8 +18,6 @@ aliases:
     - enterprise-agent-06-governance
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：检索链路]({{< relref "/posts/enterprise-agent-07-rag" >}}) · [下一篇：评测与门禁]({{< relref "/posts/enterprise-agent-09-evaluation" >}})
-
 上一篇的检索把最像的文档排到前面，但“像”不代表“能答”。一个知识库最糟糕的回答，是用很确定的语气说出员工无权知道的薪酬数字，或者把已经被替代的 700 元住宿标准当成现行制度。相似度只回答“文本像不像”，权限、时效、版本和冲突要由治理规则回答。
 
 这一篇给 `KnowledgeBase` 加上四道硬过滤：租户、ACL、生效时间和同主题冲突，再做过期和不可信标记。
@@ -209,3 +207,7 @@ show("acme 查 globex:", kb.search("hotel standard", tenant_id="acme", user_grou
 答：增量解析和校验和去重，版本化元数据，片段与向量原子切换或别名切换，缓存按权限版本和索引版本失效，更新后抽样验证，失败可回滚。权限和下线还要考虑缓存、摘要和长期记忆。
 
 下一篇把“改动之后效果有没有变好”做成一套能拒绝坏改动的评测门禁。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：检索链路]({{< relref "/posts/enterprise-agent-07-rag" >}}) · [下一篇：评测与门禁]({{< relref "/posts/enterprise-agent-09-evaluation" >}})

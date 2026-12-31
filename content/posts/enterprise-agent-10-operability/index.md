@@ -18,8 +18,6 @@ aliases:
     - enterprise-agent-08-operability
 ---
 
-> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：评测与门禁]({{< relref "/posts/enterprise-agent-09-evaluation" >}}) · [下一篇：代码执行安全]({{< relref "/posts/enterprise-agent-11-sandbox-security" >}})
-
 门禁挡得住发布前的问题，线上半夜出事还得靠 trace。凌晨两点，服务台 Agent 的任务成功率从 94% 掉到 81%，接口平均延迟只涨了 40 毫秒。只看接口监控找不到答案，需要把一次任务里的模型、工具、token 和成本串起来。这一篇写三样东西：脱敏、trace 和成本模型。
 
 ## 写 telemetry.py
@@ -207,3 +205,7 @@ print("成本:", cost.cost_usd("replay-model", 1713, 70))
 答：按场景定义：查证类不能无依据作答，可返回暂不可用或引导人工；排序类回退融合分；摘要类保留最近消息；写入类依赖幂等和对账。降级路径要演练，并在指标里显式标记。
 
 下一篇处理模型生成代码的执行安全：AST 白名单、子进程和超时。
+
+---
+
+> 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：评测与门禁]({{< relref "/posts/enterprise-agent-09-evaluation" >}}) · [下一篇：代码执行安全]({{< relref "/posts/enterprise-agent-11-sandbox-security" >}})

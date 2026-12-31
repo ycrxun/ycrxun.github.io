@@ -135,4 +135,6 @@ Function Calling 定义模型如何表达“我要调用哪个工具、参数是
 
 ---
 
+---
+
 > 系列导航：[系列目录]({{< relref "/posts/enterprise-agent-course" >}}) · [上一篇：工具协议、重试与幂等]({{< relref "/posts/enterprise-agent-03-tools-protocol" >}}) · [下一篇：规划与恢复]({{< relref "/posts/enterprise-agent-05-planning-recovery" >}})
