@@ -3,7 +3,7 @@ title: "模型回退：主模型失败，自动切下一个"
 description: "给模型 profile 加回退链，主模型调用失败时自动切下一个。"
 slug: mini2-02-model-fallback
 date: 2026-12-31T10:10:00+08:00
-draft: false
+draft: true
 categories:
     - Programming
 tags:
@@ -12,8 +12,8 @@ tags:
     - AI 工程
     - AgenticOS
 series:
-    - 模型与流式
-series_order: 2
+    - 从零写一个简易版 AgenticOS
+series_order: 11
 ---
 
 ## 这一篇做什么

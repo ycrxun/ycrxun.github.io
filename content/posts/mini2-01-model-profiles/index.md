@@ -3,7 +3,7 @@ title: "模型 profile：引用一个命名模型，而不是写死模型字符�
 description: "把写死的模型字符串换成可复用的模型 profile，spec 只引用 profile id。"
 slug: mini2-01-model-profiles
 date: 2026-12-31T10:00:00+08:00
-draft: false
+draft: true
 categories:
     - Programming
 tags:
@@ -12,8 +12,8 @@ tags:
     - AI 工程
     - AgenticOS
 series:
-    - 模型与流式
-series_order: 1
+    - 从零写一个简易版 AgenticOS
+series_order: 10
 ---
 
 ## 这一篇做什么
