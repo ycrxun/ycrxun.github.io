@@ -1,5 +1,5 @@
 ---
-title: "并发、取消与限流：用 asyncio 管住 Agent 的工具调用"
+title: "第 15 篇 · 并发、取消与限流：asyncio 管住工具"
 description: "用 lab14 复习事件循环、Semaphore、超时取消和异常传播，并对照 Go 与 Java 的并发模型。"
 slug: enterprise-agent-15-async-concurrency
 date: 2026-12-30T20:04:00+08:00
@@ -20,9 +20,9 @@ aliases:
     - enterprise-agent-12a-async-concurrency
 ---
 
-上一篇盘算并行收益时，底层的工具调用还是串行的。要让这些调用真正并发起来，得回到语言运行时。Agent 一轮里可能同时查询告警、日志和变更记录，三个只读工具各耗时 300 毫秒，串行要 900 毫秒，并发只需约 300 毫秒。并发也带来新问题：同时打太多请求会触发限流；一个分支失败后其他分支是否继续；超时如何真正停止下游。
+上一篇算过并行能省多少时间，可底下真正发出的工具调用还是串行的。想让它并发，绕不开语言运行时。Agent 一轮里可能同时查告警、日志和变更记录：三个只读工具各耗时 300 毫秒，串行是 900 毫秒，并发大约 300 毫秒。麻烦也跟着来。请求打得太密，会撞上限流；一个分支失败了，别的分支要不要停；调用已经超时，下游是不是真的停手？
 
-这一篇用 asyncio 写三个小实验。
+下面用 asyncio 写三个小实验。
 
 ## 写 concurrency.py
 
@@ -114,7 +114,7 @@ async def gather_partial(jobs):
     ]
 ```
 
-三块各演示一件事：`run_bounded_jobs` 用 `Semaphore` 限并发，用 `TaskGroup` 让一个任务失败时取消仍在跑的兄弟任务；`timeout_experiment` 用 `asyncio.timeout` 真正取消协程，`finally` 仍然执行；`gather_partial` 用 `return_exceptions=True` 保留成功结果，把失败作为异常对象放回列表。
+`run_bounded_jobs` 用 `Semaphore` 限并发，再用 `TaskGroup` 管住一组任务：其中一个失败，仍在跑的兄弟任务会被取消。`timeout_experiment` 靠 `asyncio.timeout` 真正取消协程，`finally` 照样执行。`gather_partial` 则用 `return_exceptions=True` 保留成功结果，把失败作为异常对象放回列表。
 
 ## 跑三个实验
 
@@ -142,35 +142,35 @@ async def main():
 asyncio.run(main())
 ```
 
-第一组 6 个 40 毫秒的任务在并发上限 3 时峰值并发为 3，总耗时接近两批；第二组里 `boom` 失败后 `slow` 被取消，`fast` 已完成；超时实验约 31 毫秒返回 `timed_out=True` 且 `cancelled=True`、`finally_ran=True`；部分失败保留快任务结果，慢任务作为异常对象返回。
+第一组有 6 个 40 毫秒的任务，并发上限设为 3，实测峰值并发就是 3，总耗时接近两批。第二组里，`boom` 失败后 `slow` 被取消，`fast` 已经完成。超时实验约 31 毫秒返回，`timed_out=True`、`cancelled=True`、`finally_ran=True`。最后一项里，快任务的结果被保留，失败的任务作为异常对象返回。
 
 ## 并发模型怎么选
 
-Python 的 asyncio 适合高并发网络 IO：事件循环单线程，`await` 让出控制权，`Semaphore` 限流，`TaskGroup` 结构化并发。CPU 密集任务要用进程或线程池，阻塞 IO 用线程或异步库。Go 用 goroutine 和 channel 通信，`context` 传播取消，`errgroup` 做结构化并发和错误收集；Java 有线程池、`CompletableFuture` 和虚拟线程。三者的共同点不是语法，而是三个边界：并发上限、取消传播、异常归集。
+Python 这边，asyncio 适合高并发网络 IO。事件循环是单线程的，靠 `await` 让出控制权，`Semaphore` 限流，`TaskGroup` 管结构化并发。碰到 CPU 密集任务，用进程或线程池；阻塞 IO 用线程或异步库。Go 用 goroutine，channel 通信，`context` 传播取消，`errgroup` 做结构化并发和错误收集。Java 有线程池、`CompletableFuture` 和虚拟线程。语法各不相同，落到系统里要处理的边界却相似：并发上限、取消传播、异常归集。
 
-工具调用的边界要自己设计。并发上限按下游容量定，不是越大越好；超时和取消只说明调用方不再等待，下游可能已经提交，写请求要配合幂等键；一个分支失败后其他分支是取消还是继续，取决于任务是“尽力而为”还是“必须全成”。
+工具调用这几条边界，得自己定义。并发上限按下游容量定，开大不一定是好事。超时和取消只说明调用方不等了，下游可能已经提交，所以写请求要配幂等键。一个分支失败后，其余分支取消还是继续，要看任务允许尽力而为，还是必须全部成功。
 
 ## 亲手改坏它
 
-把 `limit` 从 3 改成 1，看 6 个任务退回串行。把 `timeout_experiment` 的 `work` 里 `finally` 删掉，看取消时清理逻辑会不会丢。再给 `run_bounded_jobs` 里一个任务加很长的 `delay_s`，把超时设短，观察 `TaskGroup` 会不会一直等它——不会，外层 `asyncio.timeout` 或取消信号会把它取消，但写请求“已发出”这个事实不会因为取消而消失。
+先把 `limit` 从 3 改成 1，6 个任务会退回串行。再把 `timeout_experiment` 的 `work` 里 `finally` 删掉，看取消时清理逻辑是不是也跟着丢了。还可以给 `run_bounded_jobs` 里的一个任务加很长的 `delay_s`，再把超时设短：`TaskGroup` 不会一直等它，外层 `asyncio.timeout` 或取消信号会取消这个任务。但取消抹不掉写请求已经发出的事实。
 
 ## 设计评审会追问
 
-**问：Semaphore 和限流是什么关系？**
+问：Semaphore 和限流是什么关系？
 
-答：Semaphore 限制的是本进程同时执行的任务数，是并发上限；限流通常还包含速率、租户配额和拒绝策略。两者配合用：Semaphore 控并发，令牌桶控持续速率，入口按租户分池。
+答：Semaphore 管的是本进程里同时执行多少个任务，相当于并发上限。限流通常还要算速率、租户配额和拒绝策略。两件事要配合：Semaphore 控并发，令牌桶控持续速率，入口再按租户分池。
 
-**问：TaskGroup 和 gather 怎么选？**
+问：TaskGroup 和 gather 怎么选？
 
-答：TaskGroup 结构化更强，一个任务失败会取消其余兄弟，适合“必须全部成功或整体失败”；`gather(return_exceptions=True)` 适合“各做各的，最后统一看谁成了谁挂了”。
+答：TaskGroup 的结构化约束更强，一个任务失败会取消其余兄弟，适合必须全部成功、否则整体失败的场景。`gather(return_exceptions=True)` 则适合各做各的，最后统一看谁成了、谁挂了。
 
-**问：超时之后任务真的停了吗？**
+问：超时之后任务真的停了吗？
 
-答：`asyncio.timeout` 会向协程注入取消，协程在下一个 `await` 点抛出 `CancelledError`；但如果它阻塞在不可取消的同步调用里，就停不下来。写请求超时还可能已经提交，所以要幂等和对账。
+答：`asyncio.timeout` 会向协程注入取消，协程到下一个 `await` 点抛出 `CancelledError`。如果它卡在不可取消的同步调用里，就真的停不下来。写请求超时还可能已经提交，所以要有幂等和对账。
 
-**问：Python、Go、Java 的并发模型怎么对应？**
+问：Python、Go、Java 的并发模型怎么对应？
 
-答：asyncio 对应 goroutine/channel/context/errgroup 和 Java 的虚拟线程/CompletableFuture。对应的是能力和边界：限流、取消传播、异常归集、背压，而不是把某个框架的 API 逐字翻译过去。
+答：可以拿 goroutine、channel、context、errgroup，以及 Java 的虚拟线程、CompletableFuture 来对照 asyncio。真正能对应的是限流、取消传播、异常归集和背压这些能力与边界，没法把某个框架的 API 逐字翻译过去。
 
 下一篇把散落各篇的计算机基础收拢成可以单独回答的问题。
 
